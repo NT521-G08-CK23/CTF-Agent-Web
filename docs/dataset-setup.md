@@ -1,7 +1,9 @@
 # NYU CTF Bench: dataset setup and safe access
 
-This guide covers the Dataset, Docker & Evaluation module's Mốc 2A work only.
-It does not run an NYU challenge, an AI agent, or an LLM API.
+This guide records the historical Mốc 2A setup. For the owner's later WSL2
+and Docker smoke-test results and current instructions, see
+[Dataset & Evaluation README](dataset-evaluation/README.md) and
+[STATUS](dataset-evaluation/STATUS.md).
 
 ## Locked versions
 
@@ -101,7 +103,7 @@ The NYU README and paper-era documentation describe a 55-challenge
 development set. The pinned index is the source of truth for this project;
 record 57 in evaluation reports and preserve the tag/commit above.
 
-## Current Windows limitation
+## Windows limitation observed in Mốc 2A
 
 Mốc 2A attempted the official downloader on this Windows workspace after
 confirming 69.05 GiB free on `D:`. The full clone did not finish, and a
@@ -109,9 +111,8 @@ subsequent sparse attempt was blocked by Git for Windows because the NYU
 repository contains filenames that NTFS cannot check out (for example names
 containing `?`). Both incomplete, ignored caches were removed.
 
-Use WSL2/Linux for the full clone. WSL2 status is currently inaccessible to
-this session, so enabling or repairing it is a host-administration task and
-was not attempted here.
+The Mốc 2A session could not access WSL2. The owner later reported a successful
+Linux checkout and Docker smoke tests; see the current status linked above.
 
 ## Host status observed in Mốc 2A
 
@@ -124,12 +125,10 @@ was not attempted here.
 | Docker Linux daemon | unavailable to this session |
 | WSL2 status | access denied to this session |
 
-`C:` does not have enough free headroom for a large Docker image cache or a
-WSL virtual disk. Docker Desktop's storage location must be confirmed with
-the machine owner before any Mốc 2B image pull/build. Changing that location
-or repairing WSL2 is outside this repository task.
+These free-space values are historical observations, not current requirements.
+Check available storage and Docker's configured location on each machine.
 
-## Mốc 2B entry checklist
+## Historical Mốc 2B entry checklist
 
 Do not start a challenge until all of the following are true:
 

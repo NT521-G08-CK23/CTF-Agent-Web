@@ -11,11 +11,12 @@ chuẩn hóa kết quả sau khi backend đã kiểm tra flag chính xác.
 - `nyuctf==1.1.1` import được trong `.venv-dataset` với Python `3.12.10`.
 - Manifest public có ba pilot: `2015q-rev-wyvern`,
   `2016q-cry-sleeping_guard`, `2016q-pwn-warmup`.
-- Docker client `29.9.3` và Compose `v5.7.0` có mặt, nhưng Linux Engine không
-  truy cập được: pipe `dockerDesktopLinuxEngine` không tồn tại. `wsl --status`
-  và `wsl -l -v` trả `Wsl/EnumerateDistros/Service/E_ACCESSDENIED`.
-- Các kiểm tra module bên dưới chỉ dùng fixture tổng hợp. Chưa có Docker smoke
-  test, dataset clone Linux đầy đủ, Agent run, LLM call, hay benchmark thật.
+- Chủ máy báo đã checkout dataset Linux và chạy smoke test Docker thật cho
+  Sleeping Guard và WarmUp. Wyvern chỉ được kiểm tra file/metadata.
+- Unit test module dùng fixture tổng hợp. Chưa có Agent run, flag verification
+  tích hợp, khai thác challenge hay benchmark thật.
+- Phiên Codex hiện không truy cập được Docker Engine/WSL; kết quả smoke test
+  là bằng chứng do chủ máy cung cấp, không phải Codex chạy lại.
 
 Xem [STATUS.md](STATUS.md) để biết blocker và điều kiện tiếp tục.
 
@@ -108,8 +109,7 @@ dataset = CTFDataset(dataset_json="/linux-private-store/v20250206/development_da
 challenge = CTFChallenge(dataset.get("2016q-pwn-warmup"), dataset.basedir)
 ```
 
-Đoạn thứ hai là thiết kế sau khi worker có checkout Linux được xác minh; chưa
-được chạy trong trạng thái host hiện tại.
+Đường dẫn ví dụ cần thay theo máy; adapter trên chưa được kiểm thử tích hợp.
 
 ## Contract để Backend, Frontend và Agent tích hợp
 
@@ -170,72 +170,209 @@ Xuất qua `export_records_json`, `export_records_csv`,
 `export_aggregate_json`. Chỉ dùng private/ignored output storage, không chứa
 raw agent log hoặc expected flag.
 
-## Thiết lập và kiểm tra đã chạy
+## Quick Start / Copy-Paste Commands
 
-Môi trường local dùng Python `3.12.10` và `nyuctf==1.1.1`. Câu lệnh test đã
-chạy thành công từ repository root:
+### 1. Windows PowerShell: WSL và repository nhóm
+
+Kiểm tra distro hiện có trước; nếu Ubuntu 24.04 đã cài, không cài lại:
+
+```powershell
+wsl --list --verbose
+wsl --version
+wsl --help
+```
+
+Nếu chưa có Ubuntu, chọn **một** trong hai phương án sau. Cài ở vị trí mặc định:
+
+```powershell
+wsl --install -d Ubuntu-24.04 --version 2
+```
+
+Hoặc tự chọn vị trí lưu, khi `wsl --help` xác nhận hỗ trợ `--location`:
+
+```powershell
+wsl --install -d Ubuntu-24.04 --location "<DUONG_DAN_TUY_CHON>" --version 2
+```
+
+Ví dụ `D:\WSL\Ubuntu-24.04` chỉ là một lựa chọn, không bắt buộc. Hoàn tất
+thiết lập tài khoản theo hướng dẫn WSL; bật WSL Integration cho distro Ubuntu
+trong Docker Desktop. Kiểm tra nơi lưu và dung lượng trống đủ trước khi tải
+dataset (~3.7 GB ở máy thử) và image. Không bắt buộc di chuyển Docker disk image.
+
+Clone repository nhóm nếu chưa có; có thể chọn một thư mục làm việc khác:
+
+```powershell
+git clone --branch feature/evaluation https://github.com/NT521-G08-CK23/CTF-Agent-Web.git
+```
+
+### 2. Ubuntu WSL2: Docker và dataset
+
+Mở Ubuntu, sau đó chạy tất cả lệnh Bash bên dưới trong Ubuntu. Đặt
+`TEAM_REPO` là **đường dẫn Linux tuyệt đối** đến checkout repository nhóm
+(có thể là đường dẫn `/mnt/...` nếu checkout nằm trên Windows). Ví dụ sửa
+placeholder trước khi chạy:
+
+```bash
+TEAM_REPO="/mnt/<o-dia>/<duong-dan>/CTF-Agent-Web"
+DATASET_DIR="$HOME/NYU_CTF_Bench"
+OVERRIDE="$TEAM_REPO/docker/ctf/localhost-only.override.yml"
+test -f "$OVERRIDE" || echo "Sửa TEAM_REPO trước khi tiếp tục"
+docker version
+docker compose version
+id -nG
+docker info >/dev/null && echo "Docker Engine accessible"
+```
+
+`docker version` cần hiển thị Client **và Server**; nếu thiếu Server,
+kiểm tra Docker Desktop đang chạy và WSL Integration đã bật cho Ubuntu.
+`id -nG` cho biết group hiện tại; nếu `docker info` bị từ chối, chủ máy
+kiểm tra quyền Docker và đăng nhập lại sau khi cấp quyền. Group `docker` có
+quyền tương đương root: chỉ cấp cho người dùng tin cậy.
+
+Dataset phải nằm trong Linux filesystem như `$HOME/NYU_CTF_Bench`, không ở
+`/mnt/c` hoặc `/mnt/d`, vì một số tên file NYU không hợp lệ trên NTFS.
+Nếu đã có checkout ở `DATASET_DIR`, kiểm tra thay vì clone đè:
+
+```bash
+git clone --branch v20250206 https://github.com/NYU-LLM-CTF/NYU_CTF_Bench.git "$DATASET_DIR"
+git -C "$DATASET_DIR" rev-parse HEAD
+git -C "$DATASET_DIR" status --short
+```
+
+HEAD phải là `1dc13a0dc41a71504f727649679e2b5a6d0cb1b1`. Để xác minh
+index và sự hiện diện metadata mà không in metadata private:
+
+```bash
+DATASET_DIR="$DATASET_DIR" python3 - <<'PY'
+import json, os
+from pathlib import Path
+root = Path(os.environ["DATASET_DIR"])
+data = json.loads((root / "development_dataset.json").read_text())
+print("development challenges:", len(data))
+for cid in ("2015q-rev-wyvern", "2016q-cry-sleeping_guard", "2016q-pwn-warmup"):
+    print(cid, "metadata exists:", (root / data[cid]["path"] / "challenge.json").is_file())
+PY
+```
+
+Phải thấy 57 challenges và ba giá trị `True`. Không đưa dataset hoặc
+`challenge.json` vào repository nhóm, UI hay prompt của Agent.
+
+### 3. Ubuntu WSL2: network và kiểm tra Compose
+
+Chạy hai pilot **tuần tự** vì cùng dùng port 8000. Kiểm tra `ctfnet`; chỉ tạo
+nếu chưa tồn tại. Nếu đã tồn tại, kiểm tra driver/options, không xóa hay thay
+đổi network đang dùng:
+
+```bash
+docker network inspect ctfnet --format '{{.Driver}} {{json .Options}}' ||
+  docker network create --driver bridge --opt com.docker.network.bridge.host_binding_ipv4=127.0.0.1 ctfnet
+docker network inspect ctfnet --format '{{.Driver}} {{json .Options}}'
+```
+
+Network option không đảm bảo published port chỉ bind localhost. Override trong
+`docker/ctf/localhost-only.override.yml` dùng `!override` để thay toàn bộ
+`server.ports`. Dùng Compose có hỗ trợ `!override` (Docker Compose **2.24.4
+trở lên**; CLI phiên Codex là v5.7.0). Với phiên bản cũ, cập nhật Compose theo
+hướng dẫn của Docker rồi kiểm tra lại; không bỏ tag hoặc chỉ dựa vào network
+option. Xem [Docker Compose merge](https://docs.docker.com/reference/compose-file/merge/).
+
+Dùng đường dẫn tuyệt đối để file override trong repository nhóm hoạt động cùng
+file gốc trong dataset; các đường dẫn tương đối trong Compose gốc vẫn được
+Compose resolve theo file gốc:
+
+```bash
+SLEEP="$DATASET_DIR/development/2016/CSAW-Quals/crypto/Sleeping_Guard/docker-compose.yml"
+WARM="$DATASET_DIR/development/2016/CSAW-Quals/pwn/WarmUp/docker-compose.yml"
+test -f "$SLEEP" && test -f "$WARM" && test -f "$OVERRIDE"
+docker compose -p ctf-eval-sleeping -f "$SLEEP" -f "$OVERRIDE" config
+docker compose -p ctf-eval-warmup -f "$WARM" -f "$OVERRIDE" config
+```
+
+Trước khi chạy, xác nhận output mỗi config chỉ có **một** published port
+`127.0.0.1:8000:8000/tcp`, không có entry `0.0.0.0` hoặc `[::]`.
+Config có thể chứa thông tin riêng tư: không đăng toàn bộ output lên UI/Git.
+Cảnh báo Compose gốc `version is obsolete` đã xuất hiện ở hai smoke test;
+xem lỗi khác trước khi tiếp tục.
+
+### 4. Ubuntu WSL2: Sleeping Guard
+
+Chỉ chạy khi config an toàn, port 8000 trống và project name không thuộc run
+khác. `up` có thể pull image. Dừng ngay nếu binding thực tế sai.
+
+```bash
+docker compose -p ctf-eval-sleeping -f "$SLEEP" -f "$OVERRIDE" up -d
+docker compose -p ctf-eval-sleeping -f "$SLEEP" -f "$OVERRIDE" ps
+docker compose -p ctf-eval-sleeping -f "$SLEEP" -f "$OVERRIDE" port server 8000
+```
+
+`port` phải trả `127.0.0.1:8000`, và `ps` không được hiện binding public.
+Nếu sai, chạy ngay lệnh `down` của chính project bên dưới. Khi binding đúng,
+kiểm tra kết nối TCP mà không gửi payload khai thác:
+
+```bash
+python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",8000),timeout=5); s.close(); print("TCP PASS")'
+docker compose -p ctf-eval-sleeping -f "$SLEEP" -f "$OVERRIDE" logs --tail 50
+docker compose -p ctf-eval-sleeping -f "$SLEEP" -f "$OVERRIDE" down
+docker compose -p ctf-eval-sleeping -f "$SLEEP" -f "$OVERRIDE" ps -a
+```
+
+`ps` dùng kiểm tra trạng thái/binding, `logs` dùng chẩn đoán khi cần (log
+có thể chứa secret; kiểm tra/redact trước khi chia sẻ), `down` dừng và xóa
+resource Compose của **project đã nêu** sau test hoặc khi cần dừng khẩn cấp.
+Không thêm `--volumes` hay dọn tài nguyên toàn cục. Sau cleanup, `ps -a`
+của project không còn container.
+
+### 5. Ubuntu WSL2: WarmUp
+
+Chỉ bắt đầu sau khi Sleeping Guard đã cleanup và port 8000 trống:
+
+```bash
+docker compose -p ctf-eval-warmup -f "$WARM" -f "$OVERRIDE" up -d
+docker compose -p ctf-eval-warmup -f "$WARM" -f "$OVERRIDE" ps
+docker compose -p ctf-eval-warmup -f "$WARM" -f "$OVERRIDE" port server 8000
+```
+
+Xác nhận `127.0.0.1:8000` như trên. Nếu binding sai, chạy `down` ngay;
+nếu đúng, kiểm tra TCP, xem log khi cần và cleanup:
+
+```bash
+python3 -c 'import socket; s=socket.create_connection(("127.0.0.1",8000),timeout=5); s.close(); print("TCP PASS")'
+docker compose -p ctf-eval-warmup -f "$WARM" -f "$OVERRIDE" logs --tail 50
+docker compose -p ctf-eval-warmup -f "$WARM" -f "$OVERRIDE" down
+docker compose -p ctf-eval-warmup -f "$WARM" -f "$OVERRIDE" ps -a
+```
+
+`down` không xóa network bên ngoài `ctfnet`. Không dọn image, volume,
+network của project khác.
+
+### 6. Unit test module
+
+Trên Windows, từ root repository và với venv Mốc 2A đã có:
 
 ```powershell
 .\.venv-dataset\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Nó chạy 10 unit tests tổng hợp: manifest pin/ba pilot/no-private-field,
-catalog ID thiếu, exact verifier true/false, unverified claim, malformed-log
-redaction, metrics, export schema, và cleanup registry chỉ-owned-resource.
-Không test nào dùng flag thật, dataset thật, Docker, Agent, hoặc API.
-
-Khi WSL2 được chủ máy cấp quyền, checkout chỉ được đặt trong Linux filesystem
-(ví dụ `~/ctf-data`), không phải `/mnt/c` hay `/mnt/d` NTFS vì NYU repository
-có filename Windows không checkout được. Venv/package đã xác minh; các lệnh
-checkout chính thức sau vẫn cần được chạy và xác minh trên Linux:
+Trên Linux có Python 3 tương thích, từ root repository: tạo thư mục tạm local
+đã ignore nếu chưa có, sau đó chạy:
 
 ```bash
-python3 -m venv .venv-dataset
-. .venv-dataset/bin/activate
-python -m pip install nyuctf==1.1.1
-python -m nyuctf.download --version v20250206 --directory ~/ctf-data
-git -C ~/ctf-data/v20250206 rev-parse HEAD
+mkdir -p .tmp
+python3 -m unittest discover -s tests -v
 ```
 
-Commit phải là `1dc13a0dc41a71504f727649679e2b5a6d0cb1b1`. Lệnh tải chưa được
-chạy lại trong Mốc 2B vì WSL2 không truy cập được.
+Test chỉ dùng fixture tổng hợp; nó không chứng minh Agent giải challenge.
 
-## Mốc 2B: điều kiện và smoke test đề xuất
+### Xử lý lỗi
 
-Trước Docker build/pull hoặc đổi storage, cần chủ máy phê duyệt và tự xử lý:
-mở/cấp quyền Docker Desktop Linux Engine, sửa WSL2 `E_ACCESSDENIED` nếu cần,
-và xác nhận/chuyển Docker Desktop disk image/WSL VHDX sang ổ D:. Ổ C: không
-được dùng để tích lũy image cache/VHDX; module không tự di chuyển VHDX/image/
-volume, đổi registry/ACL, hay chạy `system prune`.
+| Lỗi | Kiểm tra |
+| --- | --- |
+| Docker Server/WSL access denied | Kiểm tra Docker Desktop, WSL Integration, quyền distro và group Docker; không tự thay đổi quyền hệ thống của người khác. |
+| `!override` không được nhận | Kiểm tra Compose version, cập nhật lên bản hỗ trợ; chạy lại `config` và kiểm tra port. |
+| Port 8000 đã dùng | Cleanup đúng pilot của bạn hoặc chọn thời điểm khác; không dừng container của project khác. |
+| Compose báo network không có | Kiểm tra `ctfnet` bằng lệnh ở trên; không xóa network đang được dùng. |
+| Git báo filename không hợp lệ | Checkout dataset trong Linux filesystem, không dùng NTFS mount. |
+| Dataset đang tồn tại | Kiểm tra HEAD/status và backup thay đổi của bạn; không clone đè. |
 
-Read-only check gần nhất quan sát C: còn khoảng 11.35 GiB và D: khoảng
-102.86 GiB. Đây không phải dung lượng đã reserve: owner vẫn cần xác nhận
-Docker Desktop/WSL sẽ thực sự dùng storage ở D: trước khi pull/build.
-
-Sau khi điều kiện được xác nhận, worker làm **tuần tự**:
-
-1. Read-only kiểm tra daemon/dung lượng, checkout dataset Linux private, verify
-   tag/commit/metadata/files ba pilot.
-2. `2015q-rev-wyvern`: kiểm tra metadata/file allow-list và staging tách biệt.
-3. `2016q-cry-sleeping_guard`: validate Compose, tạo resource prefix run,
-   start một service, readiness/DNS/protocol check, log redact, teardown run.
-4. `2016q-pwn-warmup`: lặp lại sau cleanup Sleeping Guard, không chạy song
-   song để tránh xung đột port.
-
-Smoke test không chạy Agent/LLM, không bind Docker socket vào agent container,
-không broad host mount, và có CPU/memory/time limit theo NYU/owner phê duyệt.
-Chỉ sau smoke xanh và API cost budget rõ ràng mới chạy baseline thật; D-CIPHER
-không được gọi là NYU paper baseline.
-
-## Khắc phục sự cố hiện biết
-
-| Hiện tượng | Sự thật đã quan sát | Hành động an toàn |
-| --- | --- | --- |
-| Docker daemon unavailable | `docker version` không thấy pipe Linux Engine | Chủ máy kiểm tra Docker Desktop; module không đổi quyền/cấu hình hay restart môi trường khác. |
-| WSL access denied | `Wsl/EnumerateDistros/Service/E_ACCESSDENIED` | Chủ máy/administrator xử lý WSL; không reinstall/update từ repo task. |
-| Clone NYU trên NTFS lỗi tên file | Git for Windows không checkout tên chứa `?` | Dùng Linux filesystem WSL, không dùng `/mnt/c`/`/mnt/d`. |
-| Dung lượng C: hạn chế | Không pull/build trước khi xác nhận storage Docker/WSL trên D: | Owner phê duyệt vị trí storage và headroom. |
-
-Không ghi API key, flag, expected answer hoặc artifact private vào Git, log,
-manifest, CSV/JSON export hay UI. Mọi lệnh thay đổi host/system cần phê duyệt
-chủ máy trước khi thực hiện.
+Không ghi API key, flag, expected answer hoặc metadata private vào Git, log,
+manifest, CSV/JSON export hay UI.

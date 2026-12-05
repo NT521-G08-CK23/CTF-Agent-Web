@@ -1,8 +1,8 @@
 """Runtime settings, read from environment variables.
 
-Defaults run out of the box: the bundled fake agent, the team's public pilot
-manifest, and no Docker (RUNTIME_MODE=none). See backend/README.md to switch
-to the real NYU agent and Docker challenges.
+Defaults run out of the box: the bundled fake agent (same RunSpec / NDJSON /
+verify protocol as agent/runner.py), the team's public pilot manifest, and no
+Docker (RUNTIME_MODE=none). See backend/README.md for the real agent.
 """
 from __future__ import annotations
 
@@ -18,27 +18,32 @@ REPO_ROOT = BACKEND_DIR.parent
 
 log = logging.getLogger("config")
 
+DEFAULT_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")  # agent SUPPORTED_MODELS
+
 
 @dataclass(frozen=True)
 class Settings:
-    # --- agent process ---
-    agent_dir: Path
+    # --- agent process:  <agent_python> <agent_args...> --spec <file> ---
+    agent_dir: Path                     # cwd of the agent process (repo root for agent.runner)
     agent_python: str
-    agent_script: str
-    agent_config_dir: Path
-    default_config: str
+    agent_args: tuple[str, ...]         # e.g. ("-m", "agent.runner") or ("backend/tools/fake_agent.py",)
     agent_version: str
+    models: tuple[str, ...]
+    default_model: str
+    default_max_rounds: int
+    default_max_cost: float
+    backend_url: str                    # how the agent process reaches this backend (verify endpoint)
+    max_submissions: int                # flag submissions accepted per run
     # --- dataset ---
-    manifest_path: Path                 # public manifest (dataset_evaluation catalog)
+    manifest_path: Path
     dataset_json: Path | None           # PRIVATE NYU index, e.g. .../development_dataset.json
     # --- challenge runtime ---
-    runtime_mode: str                   # "none" (agent/nobody manages Docker) | "compose"
+    runtime_mode: str                   # "none" | "compose"
     docker_cmd: tuple[str, ...]
     compose_override: Path
     compose_timeout_s: int
     # --- storage ---
     data_dir: Path
-    log_dir: Path
     db_path: Path
     # --- limits / web ---
     max_concurrent: int = 1
@@ -49,31 +54,34 @@ class Settings:
     def __post_init__(self) -> None:
         if self.runtime_mode not in ("none", "compose"):
             raise ValueError("RUNTIME_MODE must be 'none' or 'compose'")
+        if self.default_model not in self.models:
+            raise ValueError("DEFAULT_MODEL must be one of AGENT_MODELS")
 
     def effective(self) -> "Settings":
-        """Every pilot publishes 127.0.0.1:8000, so compose runs must be sequential."""
+        """Challenges publish fixed ports and the agent uses one ctfenv setup: run sequentially."""
         if self.runtime_mode == "compose" and self.max_concurrent > 1:
-            log.warning("RUNTIME_MODE=compose: challenges share port 8000, forcing MAX_CONCURRENT=1")
+            log.warning("RUNTIME_MODE=compose: forcing MAX_CONCURRENT=1")
             return replace(self, max_concurrent=1)
         return self
 
     @classmethod
     def from_env(cls) -> "Settings":
         env = os.environ.get
-        agent_dir = Path(env("AGENT_DIR", str(BACKEND_DIR / "tools"))).resolve()
-        config_dir = Path(env("AGENT_CONFIG_DIR", "configs"))
-        if not config_dir.is_absolute():
-            config_dir = agent_dir / config_dir
         data_dir = Path(env("DATA_DIR", str(BACKEND_DIR / "data"))).resolve()
         dataset_json = env("NYU_DATASET_JSON")
         origins = env("CORS_ORIGINS")
+        models = tuple(m.strip() for m in env("AGENT_MODELS", ",".join(DEFAULT_MODELS)).split(",") if m.strip())
         return cls(
-            agent_dir=agent_dir,
+            agent_dir=Path(env("AGENT_DIR", str(REPO_ROOT))).resolve(),
             agent_python=env("AGENT_PYTHON", sys.executable),
-            agent_script=env("AGENT_SCRIPT", "fake_agent.py"),
-            agent_config_dir=config_dir.resolve(),
-            default_config=env("DEFAULT_CONFIG", "base_config.yaml"),
+            agent_args=tuple(shlex.split(env("AGENT_ARGS", "backend/tools/fake_agent.py"))),
             agent_version=env("AGENT_VERSION", "fake-agent"),
+            models=models,
+            default_model=env("DEFAULT_MODEL", models[0]),
+            default_max_rounds=int(env("DEFAULT_MAX_ROUNDS", "10")),
+            default_max_cost=float(env("DEFAULT_MAX_COST", "10.0")),
+            backend_url=env("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/"),
+            max_submissions=int(env("MAX_SUBMISSIONS", "50")),
             manifest_path=Path(env("MANIFEST_PATH", str(
                 REPO_ROOT / "dataset" / "manifests" / "nyu-ctf-bench-v20250206-pilots.public.json"))).resolve(),
             dataset_json=Path(dataset_json).resolve() if dataset_json else None,
@@ -83,7 +91,6 @@ class Settings:
                 REPO_ROOT / "docker" / "ctf" / "localhost-only.override.yml"))).resolve(),
             compose_timeout_s=int(env("COMPOSE_TIMEOUT_S", "300")),
             data_dir=data_dir,
-            log_dir=Path(env("LOG_DIR", str(data_dir / "logs"))).resolve(),
             db_path=Path(env("DB_PATH", str(data_dir / "app.db"))).resolve(),
             max_concurrent=max(1, int(env("MAX_CONCURRENT", "1"))),
             run_timeout_s=int(env("RUN_TIMEOUT_S", "3600")),

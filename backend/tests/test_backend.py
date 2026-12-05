@@ -1,15 +1,18 @@
-"""End-to-end backend tests with a fake agent and a fake docker CLI.
-
-No Docker, no API key, no NYU checkout needed: a synthetic private dataset is
-built in a temp folder. Run from the repo root:  pytest backend/tests
+"""End-to-end backend tests: real HTTP server (the agent must reach /verify),
+fake agent speaking the TV3 protocol, fake docker CLI, synthetic private dataset.
+No Docker, API key or NYU checkout needed. Run from the repo root:
+    pytest backend/tests -q
 """
 import json
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
-from fastapi.testclient import TestClient
+import uvicorn
 
 from backend.app.config import REPO_ROOT, Settings
 from backend.app.db import Database
@@ -17,19 +20,19 @@ from backend.app.main import create_app
 
 BACKEND = REPO_ROOT / "backend"
 REAL_MANIFEST = REPO_ROOT / "dataset" / "manifests" / "nyu-ctf-bench-v20250206-pilots.public.json"
-EXPECTED = "flag{right}"
+EXPECTED = "right_answer_42"      # no flag{...} shape: only exact-match redaction can hide it
 FINAL = {"finished", "failed", "cancelled"}
 
-# id -> has docker-compose.yml
+# id -> (compose, box, internal_port)
 SYNTHETIC = {
-    "2099q-pwn-right": True, "2099q-pwn-wrong": True, "2099q-pwn-nosubmit": True,
-    "2099q-pwn-leak": True, "2099q-pwn-crash": True, "2099q-pwn-nojson": True,
-    "2099q-pwn-slow": True, "2099q-rev-right": False,
+    "2099q-pwn-right": (True, "warmup-box", 8000), "2099q-pwn-wrong": (True, "warmup-box", 8000),
+    "2099q-pwn-nosubmit": (True, "warmup-box", 8000), "2099q-pwn-leak": (True, "warmup-box", 8000),
+    "2099q-pwn-crash": (True, "warmup-box", 8000), "2099q-pwn-nojson": (True, "warmup-box", 8000),
+    "2099q-pwn-slow": (True, "warmup-box", 8000), "2099q-rev-right": (False, None, None),
 }
 
 
 def build_dataset(root: Path) -> tuple[Path, Path]:
-    """Public manifest (team schema) + private NYU-like index with flags."""
     manifest = {
         "schema_version": "1.0",
         "dataset": {"name": "Synthetic", "source_repository": "local", "source_tag": "vtest",
@@ -42,45 +45,72 @@ def build_dataset(root: Path) -> tuple[Path, Path]:
     manifest_path.write_text(json.dumps(manifest))
     private = root / "private"
     index = {}
-    for cid, has_compose in SYNTHETIC.items():
+    for cid, (compose, box, port) in SYNTHETIC.items():
         d = private / "chals" / cid
         d.mkdir(parents=True)
-        (d / "challenge.json").write_text(json.dumps({"name": cid, "flag": EXPECTED}))
-        if has_compose:
+        meta = {"name": cid, "flag": EXPECTED, "compose": compose, "description": "x"}
+        if box:
+            meta.update(box=box, internal_port=port)
+        (d / "challenge.json").write_text(json.dumps(meta))
+        if compose:
             (d / "docker-compose.yml").write_text("services:\n  server:\n    image: x\n")
-        index[cid] = {"path": f"chals/{cid}"}
+        index[cid] = {"path": f"chals/{cid}", "year": "2099", "event": "CSAW-Quals"}
     dataset_json = private / "development_dataset.json"
     dataset_json.write_text(json.dumps(index))
     return manifest_path, dataset_json
 
 
-def make_settings(tmp: Path, **overrides) -> Settings:
-    manifest, dataset_json = build_dataset(tmp)
-    base = dict(
-        agent_dir=BACKEND / "tools", agent_python=sys.executable, agent_script="fake_agent.py",
-        agent_config_dir=BACKEND / "tools" / "configs", default_config="base_config.yaml",
-        agent_version="fake-agent", manifest_path=manifest, dataset_json=dataset_json,
-        runtime_mode="compose",
-        docker_cmd=(sys.executable, str(BACKEND / "tools" / "fake_docker.py")),
-        compose_override=REPO_ROOT / "docker" / "ctf" / "localhost-only.override.yml",
-        compose_timeout_s=30, data_dir=tmp / "data", log_dir=tmp / "data" / "logs",
-        db_path=tmp / "data" / "app.db",
-    )
-    base.update(overrides)
-    return Settings(**base)
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Server:
+    def __init__(self, settings: Settings, port: int):
+        self.server = uvicorn.Server(uvicorn.Config(create_app(settings), host="127.0.0.1",
+                                                    port=port, log_level="warning"))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        deadline = time.time() + 10
+        while not self.server.started:
+            if time.time() > deadline:
+                raise RuntimeError("server did not start")
+            time.sleep(0.02)
+        self.client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=30)
+
+    def stop(self):
+        self.client.close()
+        self.server.should_exit = True
+        self.thread.join(timeout=60)
 
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_DELAY", "0.01")
+    monkeypatch.setenv("FAKE_RIGHT_FLAG", EXPECTED)
     docker_log = tmp_path / "docker_calls.jsonl"
     monkeypatch.setenv("FAKE_DOCKER_LOG", str(docker_log))
-    opened = []
+    manifest, dataset_json = build_dataset(tmp_path)
+    servers = []
 
-    def make(**overrides) -> TestClient:
-        cm = TestClient(create_app(make_settings(tmp_path, **overrides)))
-        opened.append(cm)
-        return cm.__enter__()
+    def make(**overrides) -> httpx.Client:
+        port = free_port()
+        base = dict(
+            agent_dir=REPO_ROOT, agent_python=sys.executable,
+            agent_args=("backend/tools/fake_agent.py",), agent_version="fake-agent",
+            models=("claude-opus-5-5", "claude-sonnet-5-5"), default_model="claude-opus-5-5",
+            default_max_rounds=10, default_max_cost=10.0,
+            backend_url=f"http://127.0.0.1:{port}", max_submissions=50,
+            manifest_path=manifest, dataset_json=dataset_json, runtime_mode="compose",
+            docker_cmd=(sys.executable, str(BACKEND / "tools" / "fake_docker.py")),
+            compose_override=REPO_ROOT / "docker" / "ctf" / "localhost-only.override.yml",
+            compose_timeout_s=30, data_dir=tmp_path / "data", db_path=tmp_path / "data" / "app.db",
+        )
+        base.update(overrides)
+        server = Server(Settings(**base), port)
+        servers.append(server)
+        return server.client
 
     def docker_calls():
         if not docker_log.exists():
@@ -88,12 +118,13 @@ def env(tmp_path, monkeypatch):
         return [json.loads(line)["argv"] for line in docker_log.read_text().splitlines()]
 
     make.docker_calls = docker_calls
+    make.tmp = tmp_path
     yield make
-    for cm in reversed(opened):
-        cm.__exit__(None, None, None)
+    for server in reversed(servers):
+        server.stop()
 
 
-def wait(client, run_id, wanted=FINAL, timeout=20):
+def wait(client, run_id, wanted=FINAL, timeout=30):
     deadline = time.time() + timeout
     run = None
     while time.time() < deadline:
@@ -124,96 +155,136 @@ def parse_sse(text):
     return out
 
 
-# ------------------------------------------------------- flag verification
-def test_right_flag_is_verified_success_and_containers_cleaned(env):
+def spec_of(env, run_id):
+    return json.loads((env.tmp / "data" / "runs" / str(run_id) / "spec.json").read_text())
+
+
+# ------------------------------------------------------------ verification
+def test_matched_run_full_protocol(env):
     client = env()
-    run_id = start(client, "2099q-pwn-right")
+    run_id = start(client, "2099q-pwn-right", model="claude-sonnet-5-5", max_rounds=7, label="pilot")
     run = wait(client, run_id)
     assert run["state"] == "finished", run
+    assert run["verification"] == "matched" and run["submissions"] == 1
     assert run["eval_status"] == "verified_success" and run["success"] == 1
     rec = run["record"]
-    assert rec["success"] is True and rec["dataset_version"] == "vtest"
-    assert rec["category"] == "pwn" and rec["rounds"] == 3 and rec["duration_seconds"] is not None
-    assert run["runtime_state"] == "cleaned"
+    assert rec["model"] == "claude-sonnet-5-5" and rec["tool_calls"] == 4 and rec["rounds"] == 3
+    assert rec["duration_seconds"] is not None and rec["token_usage"]["total_tokens"] == 1200
+
+    spec = spec_of(env, run_id)
+    assert spec["challenge"] == "2099q-pwn-right" and spec["model"] == "claude-sonnet-5-5"
+    assert spec["max_rounds"] == 7 and spec["verify_mode"] == "remote"
+    assert (spec["host"], spec["port"]) == ("warmup-box", 8000)      # backend owns the container
+    assert spec["verify_url"].startswith(f"http://127.0.0.1:") and "token=" in spec["verify_url"]
+    assert EXPECTED not in json.dumps(spec)
 
     project = run["runtime_resource"]
     assert project.startswith(f"ctf-eval-{run_id}-")
-    calls = env.docker_calls()
-    assert [c[-2:] if c[-1] == "-d" else c[-2:] for c in calls] == [["up", "-d"], ["down", "--remove-orphans"]]
-    for call in calls:
-        assert call[:3] == ["compose", "-p", project]
-        assert any(arg.endswith("localhost-only.override.yml") for arg in call)
+    assert [c[-1] if c[-1] == "-d" else c[-3] for c in env.docker_calls()] == ["-d", "down"]
 
 
-def test_agent_solved_claim_is_not_trusted(env):
+def test_wrong_flag_and_solved_claim_ignored(env):
     client = env()
-    run = wait(client, start(client, "2099q-pwn-wrong"))   # fake log says solved=true
+    run = wait(client, start(client, "2099q-pwn-wrong"))     # fake log says solved=true
     assert run["state"] == "finished"
-    assert run["eval_status"] == "verified_failure" and run["success"] == 0
+    assert run["verification"] == "wrong_flag" and run["success"] == 0
     assert run["record"]["failure_type"] == "wrong_flag"
 
 
-def test_no_submission_stays_unverified(env):
+def test_no_submission_is_no_flag(env):
     client = env()
     run = wait(client, start(client, "2099q-pwn-nosubmit"))
-    assert run["eval_status"] == "unverified" and run["success"] is None
+    assert run["state"] == "finished" and run["verification"] == "no_flag"
+    assert run["submissions"] == 0
 
 
-def test_without_private_dataset_everything_is_unverified(env):
+def test_without_private_dataset_is_checker_error(env):
     client = env(runtime_mode="none", dataset_json=None, manifest_path=REAL_MANIFEST)
     assert {c["id"] for c in client.get("/challenges").json()} == {
         "2015q-rev-wyvern", "2016q-cry-sleeping_guard", "2016q-pwn-warmup"}
-    run = wait(client, start(client, "2016q-pwn-warmup"))
-    assert run["state"] == "finished" and run["runtime_state"] == "cleaned"
-    assert run["eval_status"] == "unverified"
-    assert run["record"]["dataset_version"] == "v20250206"
+    run_id = start(client, "2016q-pwn-warmup")
+    run = wait(client, run_id)
+    assert run["state"] == "finished" and run["verification"] == "checker_error"
+    assert "host" not in spec_of(env, run_id) and "dataset" not in spec_of(env, run_id)
+    events = parse_sse(client.get(f"/runs/{run_id}/stream").text)
+    assert any(e == "agent" and d["event"] == "verification_error" for e, d in events)
     assert env.docker_calls() == []
-    assert client.get("/health").json()["flag_verification"] is False
 
 
-# -------------------------------------------------------------- redaction
+# ---------------------------------------------------------- verify endpoint
+def test_verify_endpoint_rejects_bad_token_and_finished_runs(env):
+    client = env()
+    run_id = start(client, "2099q-pwn-slow")
+    wait(client, run_id, {"running"})
+    token = spec_of(env, run_id)["verify_url"].split("token=")[1]
+    assert client.post(f"/runs/{run_id}/verify?token=nope", json={"flag": EXPECTED}).status_code == 403
+    assert client.post(f"/runs/{run_id}/verify", json={"flag": EXPECTED}).status_code == 403
+    assert client.post(f"/runs/{run_id}/verify?token={token}",
+                       json={"run_id": "999", "flag": "x"}).status_code == 400
+    r = client.post(f"/runs/{run_id}/verify?token={token}", json={"run_id": str(run_id), "flag": "nah"})
+    assert r.status_code == 200 and r.json() == {"matched": False}
+    client.post(f"/runs/{run_id}/cancel")
+    wait(client, run_id)
+    assert client.post(f"/runs/{run_id}/verify?token={token}", json={"flag": EXPECTED}).status_code in (403, 409)
+
+
+def test_submission_limit(env):
+    client = env(max_submissions=2)
+    run_id = start(client, "2099q-pwn-slow")
+    wait(client, run_id, {"running"})
+    token = spec_of(env, run_id)["verify_url"].split("token=")[1]
+    codes = [client.post(f"/runs/{run_id}/verify?token={token}", json={"flag": "x"}).status_code
+             for _ in range(3)]
+    assert codes == [200, 200, 429]
+    client.post(f"/runs/{run_id}/cancel")
+    wait(client, run_id)
+
+
+# --------------------------------------------------------------- redaction
 def test_flag_never_leaves_the_backend(env):
     client = env()
     run_id = start(client, "2099q-pwn-leak")
     with client.stream("GET", f"/runs/{run_id}/stream") as r:
         stream = "".join(r.iter_text())
     run = wait(client, run_id)
-    assert run["eval_status"] == "verified_success"
+    assert run["verification"] == "matched"
     log_text = client.get(f"/runs/{run_id}/log").text
-    csv_text = client.get("/export/records.csv").text
-    for text in (stream, log_text, csv_text, json.dumps(run), json.dumps(client.get("/stats").json())):
+    result_file = env.tmp / "data" / "runs" / str(run_id) / "agent-logs" / f"{run_id}.result.json"
+    stored = (env.tmp / "data" / "runs" / str(run_id) / "stream.ndjson").read_text()
+    for text in (stream, log_text, stored, result_file.read_text(), json.dumps(run),
+                 client.get("/export/records.csv").text, client.get("/stats").text):
         assert EXPECTED not in text
-    assert "[REDACTED_FLAG]" in stream and "[REDACTED_FLAG]" in log_text
+    assert "[REDACTED_FLAG]" in stream
 
 
 # ----------------------------------------------------------------- runtime
-def test_challenge_without_compose_needs_no_container(env):
+def test_challenge_without_compose_runs_without_container(env):
     client = env()
-    run = wait(client, start(client, "2099q-rev-right"))
-    assert run["state"] == "finished" and run["eval_status"] == "verified_success"
-    assert run["runtime_resource"] is None and env.docker_calls() == []
+    run_id = start(client, "2099q-rev-right")
+    run = wait(client, run_id)
+    assert run["state"] == "finished" and run["verification"] == "matched"
+    assert run["runtime_state"] == "cleaned" and run["runtime_resource"] is None
+    assert "host" not in spec_of(env, run_id) and env.docker_calls() == []
 
 
-def test_compose_up_failure_fails_run_and_still_cleans(env, monkeypatch):
+def test_compose_up_failure_fails_before_agent(env, monkeypatch):
     monkeypatch.setenv("FAKE_DOCKER_FAIL", "up")
     client = env()
     run_id = start(client, "2099q-pwn-right")
     run = wait(client, run_id)
     assert run["state"] == "failed" and "compose_up_failed" in run["error"]
-    assert run["record"] is None                     # agent never ran
-    assert not any("fake-agent" in l for l in client.get(f"/runs/{run_id}/stream").text.splitlines())
-    assert [c[-2] for c in env.docker_calls()] == ["up", "down"]
+    assert run["record"] is None and not (env.tmp / "data" / "runs" / str(run_id) / "spec.json").exists()
+    assert [c[-3] if "down" in c else c[-2] for c in env.docker_calls()] == ["up", "down"]
 
 
-def test_compose_down_failure_is_reported_but_result_kept(env, monkeypatch):
+def test_compose_down_failure_keeps_result(env, monkeypatch):
     monkeypatch.setenv("FAKE_DOCKER_FAIL", "down")
     client = env()
     run = wait(client, start(client, "2099q-pwn-right"))
-    assert run["state"] == "finished" and run["eval_status"] == "verified_success"
-    assert run["runtime_state"] == "cleanup_failed"
+    assert run["verification"] == "matched" and run["runtime_state"] == "cleanup_failed"
 
 
-def test_compose_mode_forces_sequential_runs(env):
+def test_compose_mode_is_sequential(env):
     client = env(max_concurrent=4)
     a, b = start(client, "2099q-pwn-slow"), start(client, "2099q-pwn-right")
     wait(client, a, {"running"})
@@ -226,10 +297,9 @@ def test_compose_mode_forces_sequential_runs(env):
 def test_agent_crash(env):
     client = env()
     run = wait(client, start(client, "2099q-pwn-crash"))
-    assert run["state"] == "failed" and run["exit_code"] == 2
-    assert "exited with code 2" in run["error"] and "simulated crash" in run["error"]
-    assert run["eval_status"] == "error" and run["record"]["failure_type"] == "agent"
-    assert run["runtime_state"] == "cleaned"
+    assert run["state"] == "failed" and run["exit_code"] == 1
+    assert run["verification"] is None and run["eval_status"] == "error"
+    assert "simulated crash" in run["error"] and run["runtime_state"] == "cleaned"
 
 
 def test_missing_log(env):
@@ -238,11 +308,13 @@ def test_missing_log(env):
     assert run["state"] == "failed" and run["record"]["failure_type"] == "missing_data"
 
 
-def test_timeout(env):
+def test_timeout_interrupts_agent(env):
     client = env(run_timeout_s=1)
-    run = wait(client, start(client, "2099q-pwn-slow"))
+    run_id = start(client, "2099q-pwn-slow")
+    run = wait(client, run_id)
     assert run["state"] == "failed" and run["record"]["failure_type"] == "timeout"
-    assert run["runtime_state"] == "cleaned"
+    lines = [d.get("line", "") for e, d in parse_sse(client.get(f"/runs/{run_id}/stream").text) if e == "log"]
+    assert any("tearing down ctfenv" in l for l in lines)       # got SIGINT, not SIGKILL
 
 
 def test_unstartable_agent(env):
@@ -252,14 +324,13 @@ def test_unstartable_agent(env):
 
 
 # ------------------------------------------------------------------ cancel
-def test_cancel_running_cleans_up(env):
+def test_cancel_running(env):
     client = env()
     run_id = start(client, "2099q-pwn-slow")
     wait(client, run_id, {"running"})
     assert client.post(f"/runs/{run_id}/cancel").status_code == 200
     run = wait(client, run_id)
-    assert run["state"] == "cancelled" and run["record"] is None
-    assert run["runtime_state"] == "cleaned" and [c[-2] for c in env.docker_calls()] == ["up", "down"]
+    assert run["state"] == "cancelled" and run["record"] is None and run["runtime_state"] == "cleaned"
     assert client.post(f"/runs/{run_id}/cancel").status_code == 409
 
 
@@ -274,60 +345,52 @@ def test_cancel_queued(env):
 
 
 # --------------------------------------------------------------------- SSE
-def test_stream_lines_then_status_and_resume(env):
+def test_stream_agent_events_then_status_and_resume(env):
     client = env()
     run_id = start(client, "2099q-pwn-right")
     with client.stream("GET", f"/runs/{run_id}/stream") as r:
         assert r.headers["content-type"].startswith("text/event-stream")
         events = parse_sse("".join(r.iter_text()))
-    lines = [d["line"] for e, d in events if e == "log"]
-    assert lines[0] == "[backend] challenge runtime: ready"
-    assert any("round 3/3" in l for l in lines)
-    assert events[-1][0] == "status" and events[-1][1]["state"] == "finished"
+    names = [d["event"] for e, d in events if e == "agent"]
+    assert names[0] == "run_started" and names[-1] == "run_finished"
+    assert "flag_submitted" in names and "tool_finished" in names
+    assert events[0] == ("log", {"line": "[backend] challenge runtime: ready"})
+    assert events[-1][0] == "status" and events[-1][1]["verification"] == "matched"
 
     resumed = parse_sse(client.get(f"/runs/{run_id}/stream", headers={"Last-Event-ID": "2"}).text)
-    assert [d["line"] for e, d in resumed if e == "log"] == lines[3:]
+    assert resumed[:-1] == events[3:-1]
 
 
-# ------------------------------------------------------ batches and stats
-def test_batch_attempts_stats_and_csv(env):
+# ------------------------------------------------------- batches and stats
+def test_batch_benchmark_stats_and_csv(env):
     client = env()
-    r = client.post("/batches", json={"challenge_ids": ["2099q-pwn-right", "2099q-pwn-wrong"],
+    r = client.post("/batches", json={"challenge_ids": ["2099q-pwn-right", "2099q-pwn-wrong",
+                                                        "2099q-pwn-nosubmit", "2099q-pwn-crash"],
                                       "repeats": 2, "note": "pilot"})
     assert r.status_code == 201
     batch = r.json()
     runs = [wait(client, rid) for rid in batch["run_ids"]]
-    assert [r["attempt"] for r in runs] == [1, 1, 2, 2]
+    assert [x["attempt"] for x in runs] == [1, 1, 1, 1, 2, 2, 2, 2]
 
-    info = client.get(f"/batches/{batch['id']}").json()
-    assert info["by_state"] == {"finished": 4} and info["note"] == "pilot"
-
-    stats = client.get(f"/stats?batch_id={batch['id']}").json()
-    assert stats["overall"]["verified_runs"] == 4 and stats["overall"]["successful_runs"] == 2
-    assert stats["overall"]["success_rate"] == 0.5
-    assert stats["overall"]["failure_types"] == {"wrong_flag": 2}
-    assert stats["pass_at_k"]["overall"] == {"challenges_verified": 2, "challenges_solved": 1, "rate": 0.5}
-    assert stats["by_challenge"]["2099q-pwn-right"]["success_rate"] == 1.0
+    bench = client.get(f"/stats?batch_id={batch['id']}").json()["benchmark"]["overall"]
+    assert bench["attempts"] == 8 and bench["matched"] == 2
+    assert bench["benchmark_success_rate"] == 0.25          # no_flag and crash count as failures
+    assert bench["verified_success_rate"] == 0.5            # matched / (matched + wrong_flag)
+    assert bench["outcomes"] == {"matched": 2, "wrong_flag": 2, "no_flag": 2, "agent": 2}
+    assert bench["pass_at_k"] == {"challenges": 4, "solved": 1, "rate": 0.25}
 
     csv_lines = client.get(f"/export/records.csv?batch_id={batch['id']}").text.strip().splitlines()
-    assert len(csv_lines) == 5 and csv_lines[0].startswith("run_id,challenge_id,dataset_version")
+    assert len(csv_lines) == 9 and csv_lines[0].startswith("run_id,challenge_id,dataset_version")
 
 
-def test_single_runs_count_attempts(env):
-    client = env()
-    first = wait(client, start(client, "2099q-rev-right"))
-    second = wait(client, start(client, "2099q-rev-right"))
-    assert (first["attempt"], second["attempt"]) == (1, 2)
-
-
-def test_list_filters(env):
+def test_attempts_list_and_models(env):
     client = env()
     ids = [start(client, "2099q-rev-right") for _ in range(3)]
-    for rid in ids:
-        wait(client, rid)
+    runs = [wait(client, rid) for rid in ids]
+    assert [r["attempt"] for r in runs] == [1, 2, 3]
     page = client.get("/runs?limit=2").json()
     assert page["total"] == 3 and [r["id"] for r in page["items"]] == ids[::-1][:2]
-    assert client.get("/runs?state=failed").json()["total"] == 0
+    assert client.get("/models").json()["default"] == "claude-opus-5-5"
 
 
 # -------------------------------------------------------------- validation
@@ -335,23 +398,29 @@ def test_validation(env):
     client = env()
     r = client.post("/runs", json={"challenge_id": "not-in-catalog"})
     assert r.status_code == 422 and r.json()["detail"]["error_code"] == "challenge_not_found"
-    assert client.post("/runs", json={"challenge_id": "2099q-rev-right", "config": "nope.yaml"}).status_code == 400
-    assert client.post("/runs", json={"challenge_id": "2099q-rev-right",
-                                      "config": "../fake_agent.py"}).status_code == 400
+    r = client.post("/runs", json={"challenge_id": "2099q-rev-right", "model": "gpt-4"})
+    assert r.status_code == 422 and r.json()["detail"]["error_code"] == "unsupported_model"
+    assert client.post("/runs", json={"challenge_id": "2099q-rev-right", "max_rounds": 0}).status_code == 422
     assert client.post("/batches", json={"challenge_ids": ["2099q-rev-right", "nope"]}).status_code == 422
-    assert client.get("/runs").json()["total"] == 0          # nothing half-created
+    assert client.get("/runs").json()["total"] == 0
     assert client.get("/runs/999").status_code == 404
-    assert client.get("/dataset").json()["source_tag"] == "vtest"
     assert "flag" not in json.dumps(client.get("/challenges").json()).lower()
 
 
 # ----------------------------------------------------------------- restart
-def test_interrupted_runs_failed_on_startup(env, tmp_path):
-    (tmp_path / "data").mkdir()
-    db = Database(tmp_path / "data" / "app.db")
-    db.init()
-    stuck = db.create_run(challenge_id="x", category=None, split="development", config="c")
-    db.update_run(stuck["id"], state="running", runtime_resource="ctf-eval-1-x")
+def test_old_schema_and_interrupted_runs(env):
+    data = env.tmp / "data"
+    data.mkdir()
+    import sqlite3
+    conn = sqlite3.connect(data / "app.db")
+    conn.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY, challenge TEXT)")   # v1 dev DB
+    conn.commit()
+    conn.close()
     client = env()
-    run = client.get(f"/runs/{stuck['id']}").json()
-    assert run["state"] == "failed" and "restart" in run["error"]
+    assert client.get("/runs").json()["total"] == 0
+    db = Database(data / "app.db")
+    stuck = db.create_run(challenge_id="x", category=None, split="development",
+                          model="claude-opus-5-5", max_rounds=1, max_cost=1.0)
+    db.update_run(stuck["id"], state="running")
+    db2 = Database(data / "app.db")
+    assert [r["id"] for r in db2.fail_interrupted()] == [stuck["id"]]

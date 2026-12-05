@@ -1,11 +1,12 @@
 """PRIVATE access to the local NYU CTF Bench checkout (backend-only).
 
-Reads the dataset index JSON that nyuctf.CTFDataset uses (e.g.
-development_dataset.json). Assumption to verify on the real checkout: each
-entry has a "path" relative to the index file's folder, and that folder holds
-challenge.json (with "flag") and, for server challenges, docker-compose.yml.
+Same layout nyuctf.CTFDataset / CTFChallenge use: the index JSON maps
+challenge id -> {"path": <relative to the index folder>, ...}; that folder holds
+challenge.json with "flag", "box" (server host on the ctfnet network),
+"internal_port" and "compose" (true when docker-compose.yml must be started).
 
-Nothing from here may reach the UI, the DB, the agent prompt or an export.
+Nothing from here may reach the UI, the DB, an export or the agent's RunSpec
+(except box/port, which the agent needs to connect).
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ class PrivateChallengeStore:
             return None
         return path
 
-    def expected_flag(self, challenge_id: str) -> str | None:
+    def _meta(self, challenge_id: str) -> dict | None:
         directory = self.challenge_dir(challenge_id)
         if directory is None:
             return None
@@ -48,14 +49,29 @@ class PrivateChallengeStore:
             meta = json.loads((directory / "challenge.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        flag = meta.get("flag") if isinstance(meta, dict) else None
+        return meta if isinstance(meta, dict) else None
+
+    def expected_flag(self, challenge_id: str) -> str | None:
+        flag = (self._meta(challenge_id) or {}).get("flag")
         return flag if isinstance(flag, str) and flag else None
 
+    def server(self, challenge_id: str) -> tuple[str | None, int | None]:
+        """(box, internal_port) the agent connects to inside the ctfnet network."""
+        meta = self._meta(challenge_id) or {}
+        box, port = meta.get("box"), meta.get("internal_port")
+        try:
+            port = int(port) if port is not None else None
+        except (TypeError, ValueError):
+            port = None
+        return (box if isinstance(box, str) and box else None), port
+
     def compose_file(self, challenge_id: str) -> Path | None:
-        directory = self.challenge_dir(challenge_id)
-        if directory is None:
+        """docker-compose.yml, only for challenges whose challenge.json says compose=true."""
+        meta = self._meta(challenge_id)
+        if not meta or not meta.get("compose"):
             return None
+        directory = self.challenge_dir(challenge_id)
         for name in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"):
-            if (directory / name).is_file():
+            if directory is not None and (directory / name).is_file():
                 return directory / name
         return None

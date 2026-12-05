@@ -1,6 +1,14 @@
-"""Dashboard numbers = the team's dataset_evaluation.aggregate_records, plus
-pass@k (a challenge counts as solved if any attempt was a verified success,
-as in the paper) and run lifecycle counts."""
+"""Dashboard numbers.
+
+* team block: dataset_evaluation.aggregate_records over the stored EvaluationRecords
+* benchmark block (team decision, 2026-12-05), from the backend's own verification:
+    attempts                 runs where the agent was launched (have a record)
+    benchmark_success_rate   matched / attempts   (no_flag, wrong_flag, checker_error,
+                             crash, timeout, connection failure all count as failures)
+    verified_success_rate    matched / (matched + wrong_flag)
+    outcomes                 matched / wrong_flag / no_flag / checker_error / <failure_type>
+    pass_at_k                challenges with >=1 matched attempt / challenges attempted
+"""
 from __future__ import annotations
 
 from collections import Counter
@@ -13,27 +21,45 @@ def records_of(rows: list[dict]) -> list[EvaluationRecord]:
     return [EvaluationRecord(**r["record"]) for r in rows if r.get("record")]
 
 
-def _pass_at_k(by_challenge: dict, challenge_ids: set[str] | None = None) -> dict:
-    items = {cid: s for cid, s in by_challenge.items()
-             if (challenge_ids is None or cid in challenge_ids) and s["verified_runs"]}
-    solved = sum(1 for s in items.values() if s["successful_runs"] > 0)
-    return {"challenges_verified": len(items), "challenges_solved": solved,
-            "rate": solved / len(items) if items else None}
+def _outcome(row: dict) -> str:
+    if row["verification"]:
+        return row["verification"]
+    return (row["record"] or {}).get("failure_type") or "error"
+
+
+def _benchmark(rows: list[dict]) -> dict:
+    matched = sum(1 for r in rows if r["verification"] == "matched")
+    wrong = sum(1 for r in rows if r["verification"] == "wrong_flag")
+    by_challenge: dict[str, bool] = {}
+    for r in rows:
+        by_challenge[r["challenge_id"]] = by_challenge.get(r["challenge_id"], False) \
+            or r["verification"] == "matched"
+    solved = sum(by_challenge.values())
+    return {
+        "attempts": len(rows),
+        "matched": matched,
+        "benchmark_success_rate": matched / len(rows) if rows else None,
+        "verified_success_rate": matched / (matched + wrong) if (matched + wrong) else None,
+        "outcomes": dict(Counter(_outcome(r) for r in rows)),
+        "pass_at_k": {"challenges": len(by_challenge), "solved": solved,
+                      "rate": solved / len(by_challenge) if by_challenge else None},
+    }
 
 
 def compute_stats(rows: list[dict]) -> dict:
-    records = records_of(rows)
-    agg = aggregate_records(records)
-    per_category: dict[str, set[str]] = {}
-    for rec in records:
-        per_category.setdefault(rec.category or "not_available", set()).add(rec.challenge_id)
+    attempted = [r for r in rows if r.get("record")]
+    per_category: dict[str, list[dict]] = {}
+    per_model: dict[str, list[dict]] = {}
+    for r in attempted:
+        per_category.setdefault(r["category"] or "not_available", []).append(r)
+        per_model.setdefault(r["model"], []).append(r)
     return {
         "runs_total": len(rows),
         "by_state": dict(Counter(r["state"] for r in rows)),
-        **agg,
-        "pass_at_k": {
-            "overall": _pass_at_k(agg["by_challenge"]),
-            "by_category": {cat: _pass_at_k(agg["by_challenge"], ids)
-                            for cat, ids in sorted(per_category.items())},
+        "benchmark": {
+            "overall": _benchmark(attempted),
+            "by_category": {k: _benchmark(v) for k, v in sorted(per_category.items())},
+            "by_model": {k: _benchmark(v) for k, v in sorted(per_model.items())},
         },
+        "evaluation": aggregate_records(records_of(attempted)),
     }

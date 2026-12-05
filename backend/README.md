@@ -1,109 +1,123 @@
 # Backend API & System Integration (Thành viên 2)
 
-FastAPI + SQLite, xây trên module `dataset_evaluation` của nhánh `feature/evaluation`.
-Luồng mỗi run:
+FastAPI + SQLite, nối 3 phần của nhóm: `dataset_evaluation` (TV4, nhánh `feature/evaluation`),
+Agent Service `agent/runner.py` (TV3, nhánh `feature/agent`) và Web UI (TV1).
 
 ```
-POST /runs ─► catalog kiểm tra challenge_id ─► prepare (compose up, ctf-eval-<run_id>-…, bind 127.0.0.1)
-          ─► chạy agent (subprocess) ─► stream stdout đã redact qua SSE
-          ─► đọc JSON log ─► kiểm flag (verify_flag_exact, flag lấy riêng từ dataset private)
-          ─► normalize_baseline_log ─► lưu EvaluationRecord ─► cleanup (compose down đúng project của run)
+POST /runs ─► catalog kiểm tra challenge_id, model
+          ─► prepare: docker compose up (project ctf-eval-<run_id>-…, port bind 127.0.0.1)
+          ─► ghi RunSpec ─► agent: <python> -m agent.runner --spec data/runs/<id>/spec.json
+                │  stdout NDJSON ──► redact ──► SSE /runs/{id}/stream ──► chat UI
+                │  check_flag ──► POST /runs/{id}/verify?token=… ──► verify_flag_exact ──► {"matched"}
+          ─► đọc agent-logs/<id>.json ─► normalize_baseline_log ─► EvaluationRecord
+          ─► cleanup: compose down đúng project của run
 ```
 
 Trạng thái run: `queued → preparing → running → cleaning → finished | failed | cancelled`.
 
-## Dùng lại gì của `dataset_evaluation`
+## Kết quả chấm (chốt của nhóm 05/12)
 
-| Module nhóm | Backend dùng ở |
+Backend tự quyết `verification` từ các lần nộp flag **chính nó đã chấm** (không tin `solved` hay
+`matched` do tiến trình agent ghi):
+
+| `verification` | Khi nào |
 |---|---|
-| `ChallengeCatalog` | `GET /challenges`, kiểm tra `challenge_id` (ngoài catalog → 422 `challenge_not_found`) |
-| `ChallengeRuntimeAdapter` + `ChallengeRuntime` | `app/runtime_docker.py` cài `ComposeRuntime` / `NoopRuntime` |
-| `OwnedResourceRegistry` | đăng ký project `ctf-eval-<run_id>-<challenge>`, cleanup chỉ project đã đăng ký |
-| `verify_flag_exact` | kiểm flag ứng viên lấy từ tool call `check_flag`/`submit_flag` trong log |
-| `normalize_baseline_log` | bỏ qua `solved` của agent; `verified_success / verified_failure / unverified / error` |
-| `aggregate_records`, `export_records_csv` | `GET /stats`, `GET /export/records.csv` |
+| `matched` | có lần nộp khớp flag đúng |
+| `wrong_flag` | có nộp, không lần nào khớp |
+| `no_flag` | agent chạy xong mà không nộp |
+| `checker_error` | backend không chấm được (thiếu dataset private / không đọc được flag) |
+| `null` + `error` | agent crash, timeout, lỗi kết nối |
 
-Flag chỉ nằm trong biến cục bộ của runner: không vào DB, UI, SSE, CSV. Stdout và `/runs/{id}/log`
-được redact (flag đúng của challenge, mẫu `flag{…}`, API key).
+`GET /stats` → `benchmark`:
+- `benchmark_success_rate` = matched / số lượt agent đã chạy (mọi trường hợp khác đều tính thất bại)
+- `verified_success_rate` = matched / (matched + wrong_flag)
+- `outcomes` (đếm theo từng loại trên), `pass_at_k` (challenge có ≥1 lượt matched), chia `by_category`, `by_model`.
+
+`evaluation` là `aggregate_records` của TV4. Khi `normalize_baseline_log` có tham số `verification`,
+backend tự truyền giá trị 4 loại; bản hiện tại thì truyền `flag_verified` (matched → True, wrong_flag → False).
+
+## Bảo mật
+
+- Flag đúng chỉ nằm trong bộ nhớ backend (`RunState`): không vào DB, RunSpec, SSE, log, CSV, stats.
+- Mọi thứ gửi ra UI đều redact (mẫu `flag{…}`, API key **và** chuỗi flag đúng của challenge, kể cả flag
+  không có dạng `flag{}`). File `.result.json` của agent (chứa flag thô) được redact ngay sau run.
+- `/runs/{id}/verify` cần token ngẫu nhiên riêng từng run (nằm trong `verify_url` của RunSpec), chỉ nhận
+  khi run đang chạy, tối đa `MAX_SUBMISSIONS` lần → không dùng được làm oracle dò flag.
+- Hủy / timeout gửi **SIGINT** trước để `agent/runner.py` chạy `finally` dọn container `ctfenv`, sau 30 giây mới SIGKILL.
 
 ## Chạy thử (không cần Docker / API key)
 
-Chạy **từ thư mục gốc repo** để import được `dataset_evaluation`:
+Từ **thư mục gốc repo**, trong WSL:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r backend/requirements-dev.txt
-pytest backend/tests -q                      # 21 test end-to-end (agent giả + docker giả)
-mkdir -p .tmp && python -m unittest tests.test_dataset_evaluation   # 10 test của module evaluation
-uvicorn backend.app.main:app --reload        # Swagger: http://localhost:8000/docs
+pytest backend/tests -q                         # 22 test, agent giả nói đúng giao thức TV3
+uvicorn backend.app.main:app --reload           # Swagger: http://localhost:8000/docs
 ```
 
-Mặc định: agent giả `backend/tools/fake_agent.py`, catalog 3 pilot, `RUNTIME_MODE=none`, không có
-dataset private → mọi run là `unverified`.
+Mặc định dùng `backend/tools/fake_agent.py` (đọc RunSpec, in NDJSON, POST verify, ghi log như agent thật),
+`RUNTIME_MODE=none`, không có dataset private → run kết thúc với `checker_error`.
 
-## Chạy thật (WSL2 + Docker, máy đã có dataset)
+## Chạy với agent thật (WSL + Docker)
 
 ```bash
-export AGENT_DIR=/path/to/llm_ctf_automation            # đã chạy ./setup_baseline.sh
-export AGENT_PYTHON=/path/to/llm_ctf_automation/.venv/bin/python
-export AGENT_SCRIPT=run_baseline.py
-export AGENT_CONFIG_DIR=configs/baseline
-export AGENT_VERSION=nyuctf-baseline-v20250206
-export NYU_DATASET_JSON=/home/<user>/NYU_CTF_Bench/development_dataset.json   # PRIVATE
-export RUNTIME_MODE=compose        # backend tự compose up/down (xem câu hỏi 1 bên dưới)
-export RUN_TIMEOUT_S=3600
-uvicorn backend.app.main:app
+bash scripts/setup_agent.sh            # TV3: baseline + agent/.venv + image ctfenv + network ctfnet
+cp agent/.env.example .env             # nạp ANTHROPIC_API_KEY (không commit)
+
+export AGENT_PYTHON=$PWD/agent/.venv/bin/python
+export AGENT_ARGS="-m agent.runner"
+export AGENT_VERSION=nyuctf-baseline-20250206+tv3
+export NYU_DATASET_JSON=/đường/dẫn/NYU_CTF_Bench/development_dataset.json   # PRIVATE
+export RUNTIME_MODE=compose
+uvicorn backend.app.main:app --port 8000      # BACKEND_URL mặc định http://127.0.0.1:8000
 ```
 
-API key của LLM đặt trong môi trường tiến trình backend (agent kế thừa), không bao giờ gửi xuống frontend.
-`RUNTIME_MODE=compose` tự ép `MAX_CONCURRENT=1` vì các pilot cùng publish `127.0.0.1:8000`.
+`BACKEND_URL` phải là địa chỉ mà tiến trình agent (chạy trên host, không phải trong container) gọi tới được.
+Đổi port uvicorn thì đổi `BACKEND_URL` theo. Không chạy uvicorn với `--host 0.0.0.0`.
 
 ## API
 
 | Method | Đường dẫn | Mô tả |
 |---|---|---|
-| GET | `/health` | `runtime_mode`, có dataset private / kiểm flag được không |
-| GET | `/dataset` | danh tính dataset (tag, commit, split) |
+| GET | `/health` | `runtime_mode`, có dataset private / chấm flag được không |
+| GET | `/dataset` | danh tính dataset |
 | GET | `/challenges` | metadata public: `id, name, category, description, agent_files` |
-| GET | `/configs` | các file config chọn được |
-| POST | `/runs` | `{challenge_id, config?, label?}` → 201, `attempt` tự tăng |
+| GET | `/models` | model hỗ trợ + mặc định `max_rounds`, `max_cost` |
+| POST | `/runs` | `{challenge_id, model?, max_rounds?, max_cost?, label?}` → 201 |
 | GET | `/runs` | lọc `state`, `challenge_id`, `batch_id`; `limit`, `offset` → `{items,total}` |
-| GET | `/runs/{id}` | run row, kèm `record` (EvaluationRecord) khi xong |
-| GET | `/runs/{id}/stream` | **SSE**: event `log` (`{line}`), cuối cùng event `status` (run row) |
-| GET | `/runs/{id}/log` | JSON log của agent đã redact – nguồn cho giao diện chatbot/replay |
-| POST | `/runs/{id}/cancel` | hủy khi `queued / preparing / running` (vẫn cleanup container) |
-| POST | `/batches` | `{challenge_ids[], repeats, config?, label?, note?}` → `attempt` = số vòng |
+| GET | `/runs/{id}` | run row: `verification`, `submissions`, `record` (EvaluationRecord) … |
+| GET | `/runs/{id}/stream` | **SSE**: `agent` (event NDJSON của agent), `log` (`{line}`), cuối cùng `status` |
+| GET | `/runs/{id}/log` | log JSON đầy đủ của agent đã redact (xem lại hội thoại) |
+| POST | `/runs/{id}/cancel` | hủy khi `queued / preparing / running` |
+| POST | `/runs/{id}/verify` | **chỉ agent gọi** (`?token=`), body `{run_id, flag}` → `{matched}` |
+| POST | `/batches` | `{challenge_ids[], repeats, model?, max_rounds?, max_cost?, label?, note?}` |
 | GET | `/batches/{id}` | tiến độ batch |
-| GET | `/stats` | `aggregate_records` (overall / by_challenge / by_category) + `pass_at_k` + `by_state` |
-| GET | `/export/records.csv` | CSV đúng format `export_records_csv` của nhóm |
-
-`success_rate` của nhóm tính trên run đã kiểm chứng; `pass_at_k` là tỷ lệ challenge có ≥1 lần
-`verified_success` – cách paper tính "giải được nếu ít nhất 1 trong 5 lần".
+| GET | `/stats` | `benchmark` (2 chỉ số + pass@k) và `evaluation` (aggregate của TV4) |
+| GET | `/export/records.csv` | CSV theo `export_records_csv` của TV4 |
 
 ### Cho frontend (TV1)
 
 ```js
 const es = new EventSource(`${API}/runs/${id}/stream`);
-es.addEventListener("log",    e => appendLine(JSON.parse(e.data).line));
+es.addEventListener("agent", e => {           // run_started, round_started, tool_started,
+  const ev = JSON.parse(e.data);              // tool_finished, flag_submitted, verification_error,
+  renderChatBubble(ev);                       // run_error, run_finished  (schema: agent/README.md)
+});
+es.addEventListener("log",    e => appendSystemLine(JSON.parse(e.data).line));
 es.addEventListener("status", e => { showResult(JSON.parse(e.data)); es.close(); });
 ```
 
-CORS mở cho `http://localhost:5173` (Vite), đổi bằng `CORS_ORIGINS`. Schema DB (`app/db.py`) là đề xuất,
-cần thống nhất với TV1.
+CORS mở cho `http://localhost:5173` (Vite), đổi bằng `CORS_ORIGINS`. Schema DB (`app/db.py`) là đề xuất.
+DB dev cũ (schema trước) được tự đổi tên thành `runs_old` khi khởi động.
 
-## Cần xác minh với agent thật / hỏi nhóm trưởng
+## Còn cần kiểm chứng trên máy có Docker + dataset
 
-1. **Ai dựng container?** Nếu `run_baseline.py` tự start challenge qua `nyuctf`, dùng `RUNTIME_MODE=none`
-   để tránh dựng hai lần (khi đó quy tắc `ctf-eval-<run_id>-` và override localhost không do backend kiểm soát).
-2. `run_baseline.py` có nhận `-n / -i / -L` không; thư mục log thực tế.
-3. Agent nộp flag bằng tool nào, tham số tên gì (backend đang tìm `check_flag` / `submit_flag` với key `flag`
-   trong `messages` – `app/agentlog.py`).
-4. Index dataset private: mỗi entry có `path` tương đối so với thư mục chứa file JSON, và trong đó có
-   `challenge.json` (trường `flag`) và `docker-compose.yml` – `app/private_store.py`.
-5. Override `localhost-only.override.yml` chỉ có tác dụng nếu service trong compose tên là `server`.
-6. Log NYU ghi `runtime` là số giây; normalizer đọc `duration_seconds`, nên backend tự map (`agentlog.compat`).
-7. Run không nộp flag nào hiện là `unverified` (bị loại khỏi mẫu số `success_rate`), trong khi paper tính là thất bại
-   → cần nhóm thống nhất trước khi viết báo cáo.
+1. Container challenge do backend `compose up` (project `-p ctf-eval-…`) có nhận alias `box` trên network
+   `ctfnet` để `ctfenv` của agent kết nối tới không (compose của NYU khai báo network `ctfnet` external).
+2. Override `localhost-only.override.yml` chỉ áp được khi service tên `server`.
+3. Challenge `compose=true` nhưng thiếu `box`: backend truyền tên project làm `host` để agent không tự
+   `compose up` lần nữa → nên để agent có cờ riêng kiểu `manage_challenge: false`.
 
 Nếu backend bị kill đột ngột, lần khởi động sau đánh dấu run dang dở là `failed` và in lệnh
 `docker compose -p <runtime_resource> down` để dọn container còn sót.

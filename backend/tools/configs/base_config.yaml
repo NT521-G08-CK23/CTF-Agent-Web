@@ -1,3 +1,0 @@
-# Placeholder config for the fake agent. With the real agent, point AGENT_CONFIG_DIR
-# at its configs/baseline folder instead.
-model: fake-model

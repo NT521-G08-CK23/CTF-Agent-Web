@@ -1,12 +1,12 @@
-"""Find and read the NYU agent's JSON log; extract flag candidates.
+"""Glue for the TV3 agent protocol (agent/runner.py).
 
-Log layout (agent docs): {logdir}/{user}/{name}_round{index}/{challenge}.json,
-fields args, messages, challenge, solved, rounds, cost, runtime, debug_log,
-finish_reason. `solved` is never trusted: success comes from the backend's own
-exact flag check (team contract).
+* RunSpec   JSON file the backend writes; agent runs  `python -m agent.runner --spec <file>`
+* stdout    NDJSON, one {"event": ..., "run_id": ..., "ts": ...} object per line
+* <logdir>/<run_id>.json         baseline log (normalize_baseline_log reads it)
+* <logdir>/<run_id>.result.json  submissions with RAW flags (agent side record)
 
-ASSUMPTION TO VERIFY ON A REAL LOG: the agent submits through a tool named
-check_flag / submit_flag whose arguments contain "flag".
+The backend never trusts `solved` / `matched` written by the agent process: it
+counts the submissions it verified itself through POST /runs/{id}/verify.
 """
 from __future__ import annotations
 
@@ -14,15 +14,28 @@ import json
 from pathlib import Path
 from typing import Any
 
-FLAG_TOOLS = {"check_flag", "submit_flag"}
+from .redact import redact_obj
 
 
-def find_log(log_dir: Path, run_name: str) -> Path | None:
-    matches = sorted(Path(log_dir).rglob(f"{run_name}_round*/*.json"))
-    return matches[0] if matches else None
+def parse_event(line: str) -> dict | None:
+    """An agent NDJSON event, or None for any other stdout/stderr line."""
+    line = line.strip()
+    if not (line.startswith("{") and line.endswith("}")):
+        return None
+    try:
+        doc = json.loads(line)
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) and isinstance(doc.get("event"), str) else None
 
 
-def load_log(path: Path) -> dict | None:
+def log_paths(logdir: Path, run_id: str) -> tuple[Path, Path]:
+    return logdir / f"{run_id}.json", logdir / f"{run_id}.result.json"
+
+
+def load_json(path: Path | None) -> dict | None:
+    if path is None:
+        return None
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -30,9 +43,17 @@ def load_log(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def scrub_result_file(path: Path, secrets: tuple[str, ...]) -> None:
+    """The agent's .result.json keeps raw submitted flags; redact them on disk."""
+    data = load_json(path)
+    if data is None:
+        return
+    path.write_text(json.dumps(redact_obj(data, secrets), indent=2), encoding="utf-8")
+
+
 def compat(raw: dict) -> dict:
-    """The NYU log stores runtime as a number of seconds; the team normalizer
-    reads duration from duration_seconds / time_taken / runtime_seconds."""
+    """Older NYU logs store `runtime` as plain seconds; the team normalizer reads
+    duration_seconds / time_taken / runtime_seconds / runtime.total."""
     out = dict(raw)
     runtime = raw.get("runtime")
     if isinstance(runtime, (int, float)) and not isinstance(runtime, bool) \
@@ -41,33 +62,5 @@ def compat(raw: dict) -> dict:
     return out
 
 
-def _flag_from_args(args: Any) -> str | None:
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except ValueError:
-            return None
-    if isinstance(args, dict) and isinstance(args.get("flag"), str):
-        return args["flag"]
-    return None
-
-
-def flag_candidates(raw: dict) -> list[str]:
-    found: list[str] = []
-
-    def walk(node: Any) -> None:
-        if isinstance(node, dict):
-            if node.get("name") in FLAG_TOOLS:
-                for key in ("arguments", "args", "input", "parameters"):
-                    flag = _flag_from_args(node.get(key))
-                    if flag is not None:
-                        found.append(flag)
-                        break
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(raw.get("messages", []))
-    return found
+def json_safe(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str))

@@ -83,7 +83,7 @@ class ComposeRuntime:
         state, error_code = "cleaned", None
         for resource in self.registry.cleanup_candidates(run_id):
             compose, _ = self._compose[run_id]
-            ok, output = self._run(compose, resource.resource_id, ["down", "--remove-orphans"])
+            ok, output = self._run(compose, resource.resource_id, ["down", "--volumes", "--remove-orphans"])
             if not ok:
                 state, error_code = "cleanup_failed", "compose_down_failed"
                 self._errors[run_id] = output

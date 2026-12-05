@@ -26,9 +26,11 @@ Backend (FastAPI)
 ## Setup (WSL, 1 lần)
 
 ```bash
-bash scripts/setup_agent.sh   # clone baseline pin tag 20250206 + pip install + build image ctfenv
+bash scripts/setup_agent.sh   # clone baseline pin 20250206 + tạo venv + pip install + build image ctfenv
 cp agent/.env.example .env    # rồi nạp key (KHÔNG commit - .env đã gitignore)
 ```
+
+Sau đó mọi lệnh chạy qua venv: `agent/.venv/bin/python -m ...` (dataset: `agent/.venv/bin/python -m nyuctf.download`, chạy run: `agent/.venv/bin/python -m agent.runner --spec run.json`).
 
 API (đặt trong `.env`): nạp `ANTHROPIC_API_KEY` (thẳng Anthropic), **hoặc** `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL` (qua proxy/relay — SDK tự đọc cả hai, không cần code thêm gì).
 

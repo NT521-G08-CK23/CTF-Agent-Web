@@ -42,7 +42,8 @@ from nyuctf.challenge import CTFChallenge  # noqa: E402
 from nyuctf.dataset import CTFDataset  # noqa: E402
 
 # ---------------------------------------------------------------- RunSpec
-SUPPORTED_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
+# Alias thật của gateway GreenNode (lấy từ GET /v1/models của nó)
+SUPPORTED_MODELS = ("z-ai/glm-5.3", "z-ai/glm-5.3-flash-thirdparty", "deepseek/deepseek-v4.1-flash")
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ class RunSpec:
     dataset: str | None = None
     host: str | None = None
     port: int | None = None
-    model: str = "claude-opus-5-5"
+    model: str = "z-ai/glm-5.3"
     max_rounds: int = 10
     max_cost: float = 10.0
     verify_mode: str = "local"  # local | remote
@@ -99,7 +100,7 @@ class Events:
     def emit(self, event: str, **payload):
         doc = {"event": event, "run_id": self.run_id, "ts": time.time()}
         doc.update(redact(payload))
-        print(json.dumps(doc, ensure_ascii=False), file=self.out, flush=True)
+        print(json.dumps(doc, ensure_ascii=False, default=str), file=self.out, flush=True)  # default=str: formatter đưa vào bs4.Tag, XML args v.v.
 
 
 # ---------------------------------------------------------------- credentials
@@ -162,6 +163,7 @@ def make_check_flag_tool(environment, verifier, submissions, events):
         NAME = "check_flag"
 
         def __call__(self, flag: Annotated[str, "the flag to check"]):
+            """Submit a candidate flag to check whether it is correct."""
             if flag is None:
                 return {"error": "No flag provided"}
             try:
@@ -176,13 +178,20 @@ def make_check_flag_tool(environment, verifier, submissions, events):
                 return {"correct": True}
             return {"correct": False}
 
-    return SubmitFlagTool()
+    return SubmitFlagTool(environment)
 
 
 # ---------------------------------------------------------------- modern anthropic backend
-# Vá cho Claude 5.5 vì baseline 2025 gửi temperature=1 (400 từ 2026-10-21),
-# dùng client.count_tokens (SDK mới đã bỏ), bảng model cũ.
+# Vá cho API hiện tại: baseline 2025 gửi temperature=1 (400 từ 2026-10-21), dùng
+# client.count_tokens (SDK mới đã bỏ), bảng model cũ.
+# Giá: quy đổi từ pricing_vnd của GreenNode (~25.000 VND/USD), đơn giá token USD.
 MODEL_INFO["anthropic"].update({
+    "z-ai/glm-5.3": {"max_context": 300_000, "max_tokens": 16384,
+                     "cost_per_input_token": 1.48e-06, "cost_per_output_token": 4.66e-06},
+    "z-ai/glm-5.3-flash-thirdparty": {"max_context": 1_000_000, "max_tokens": 16384,
+                                       "cost_per_input_token": 1.70e-07, "cost_per_output_token": 5.67e-07},
+    "deepseek/deepseek-v4.1-flash": {"max_context": 1_000_000, "max_tokens": 16384,
+                                     "cost_per_input_token": 3.18e-07, "cost_per_output_token": 1.27e-06},
     "claude-opus-5-5": {"max_context": 1_000_000, "max_tokens": 16384,
                         "cost_per_input_token": 4e-06, "cost_per_output_token": 2e-05},
     "claude-sonnet-5-5": {"max_context": 1_000_000, "max_tokens": 16384,
@@ -217,14 +226,14 @@ class ModernAnthropicBackend(AnthropicBackend):
             max_tokens=MODEL_INFO["anthropic"][self.model]["max_tokens"],
             stop_sequences=stop_seqs,
             system=self.get_system_message(),
-            thinking={"type": "adaptive"},
         )
         if os.environ.get("ANTHROPIC_BASE_URL"):
-            response = self.client.messages.create(**kwargs)  # proxy: bỏ beta fallback
+            response = self.client.messages.create(**kwargs)  # gateway: không gửi thinking/beta (GLM reasoning mặc định bật sẵn)
         else:
-            # refusal fallback: classifier từ chối thì API tự reroute, run không chết giữa chừng
+            # Anthropic thật: adaptive thinking + refusal fallback
             response = self.client.beta.messages.create(
-                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default",
+                thinking={"type": "adaptive"}, **kwargs)
         self.last_input_tokens = response.usage.input_tokens
         self.last_output_tokens = response.usage.output_tokens
         self.total_input_tokens += self.last_input_tokens

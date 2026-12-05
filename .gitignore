@@ -234,3 +234,7 @@ dataset/logs/
 # Local secrets and private dataset metadata must never be committed
 /keys.cfg
 *.flags.json
+# Agent Service (TV3)
+agent/baseline/
+agent/logs/
+keys.cfg

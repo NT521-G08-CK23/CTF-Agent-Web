@@ -1,0 +1,16 @@
+# Deps cho Agent Service (chạy trong WSL). Baseline còn ToolDefGenerator (git dep của nó).
+anthropic>=1.0
+openai
+nyuctf
+rich
+ruamel.yaml
+jinja2
+backoff
+python-dotenv
+bs4
+lxml
+tabulate
+pyte
+tiktoken
+docker
+ToolDefGenerator @ git+https://github.com/moyix/ToolDefGenerator@main

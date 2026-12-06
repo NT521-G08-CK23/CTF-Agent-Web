@@ -4,7 +4,9 @@ import csv
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 from dataset_evaluation.catalog import (
     ChallengeCatalog,
@@ -163,8 +165,7 @@ class VerificationAndResultsTests(unittest.TestCase):
             flag_verified=True,
         )
         aggregate = aggregate_records([record])
-        # Keep short-lived export fixtures in project-local ignored storage.
-        with tempfile.TemporaryDirectory(dir=ROOT / ".tmp") as temporary_directory:
+        with tempfile.TemporaryDirectory() as temporary_directory:
             output = Path(temporary_directory)
             json_path = output / "records.json"
             csv_path = output / "records.csv"
@@ -175,8 +176,84 @@ class VerificationAndResultsTests(unittest.TestCase):
             stored_records = json.loads(json_path.read_text(encoding="utf-8"))
             self.assertEqual(set(stored_records[0]), set(record.as_dict()))
             with csv_path.open("r", encoding="utf-8", newline="") as csv_file:
-                self.assertEqual(set(csv.DictReader(csv_file).fieldnames or ()), set(record.as_dict()))
+                reader = csv.DictReader(csv_file)
+                self.assertEqual(set(reader.fieldnames or ()), set(record.as_dict()))
+                row = next(reader)
+                self.assertEqual(row["status"], "verified_success")
+                self.assertEqual(json.loads(row["token_usage"]), record.token_usage)
+                self.assertEqual(row["operational_failure_type"], "")
             self.assertIn("overall", json.loads(aggregate_path.read_text(encoding="utf-8")))
+
+    def test_export_does_not_depend_on_project_tmp(self) -> None:
+        with patch(f"{__name__}.ROOT", Path("nonexistent-synthetic-project")):
+            self.test_json_csv_and_aggregate_exports_have_expected_schema()
+
+    def test_verification_mapping_and_legacy(self) -> None:
+        base = dict(run_id="r", challenge_id="c", dataset_version="v")
+        cases = {
+            "matched": ("verified_success", True, None),
+            "wrong_flag": ("verified_failure", False, "wrong_flag"),
+            "no_flag": ("no_flag", False, "no_flag"),
+            "checker_error": ("checker_error", None, "checker_error"),
+        }
+        for verification, expected in cases.items():
+            with self.subTest(verification=verification):
+                record = normalize_baseline_log({}, **base, verification=verification)
+                self.assertEqual((record.status, record.success, record.failure_type), expected)
+        for legacy, verification in ((True, "matched"), (False, "wrong_flag")):
+            self.assertEqual(normalize_baseline_log({}, **base, flag_verified=legacy),
+                             normalize_baseline_log({}, **base, verification=verification, flag_verified=legacy))
+        self.assertEqual(normalize_baseline_log({}, **base, flag_verified=None).status, "unverified")
+        for verification, legacy in (("matched", False), ("wrong_flag", True), ("no_flag", False), ("checker_error", True)):
+            with self.subTest(verification=verification, legacy=legacy):
+                with self.assertRaises(ValueError):
+                    normalize_baseline_log({}, **base, verification=verification, flag_verified=legacy)
+        with self.assertRaises(ValueError):
+            normalize_baseline_log({}, **base, verification="invalid")
+
+    def test_operational_errors_and_matched_evidence(self) -> None:
+        base = dict(run_id="r", challenge_id="c", dataset_version="v")
+        for error, kind in (("timeout", "timeout"), ("agent crashed", "agent"), ("connection error", "challenge_environment")):
+            with self.subTest(error=error):
+                record = normalize_baseline_log({"error": error}, **base)
+                self.assertEqual((record.status, record.success, record.failure_type), ("error", None, kind))
+                no_flag = normalize_baseline_log({"error": error}, **base, verification="no_flag")
+                self.assertEqual((no_flag.status, no_flag.failure_type), ("error", kind))
+                matched = normalize_baseline_log({"error": error}, **base, verification="matched")
+                self.assertEqual((matched.status, matched.success), ("verified_success", True))
+                self.assertEqual(matched.operational_failure_type, kind)
+                self.assertEqual(matched.error_message, error)
+
+    def test_benchmark_denominators_and_explicit_scope(self) -> None:
+        empty = aggregate_records([], benchmark_run_ids=[])["overall"]
+        self.assertIsNone(empty["benchmark_success_rate"])
+        self.assertIsNone(empty["verified_only_success_rate"])
+        self.assertIsNone(empty["success_rate"])
+        self.assertIsNone(aggregate_records([])["overall"]["benchmark_runs"])
+        verifications = ["matched"] * 3 + ["wrong_flag"] * 2 + ["no_flag"] * 3 + [None, "checker_error"]
+        records = [normalize_baseline_log(
+            {"error": "timeout"} if i == 8 else {}, run_id=str(i),
+            challenge_id="synthetic", dataset_version="v", verification=value,
+        ) for i, value in enumerate(verifications)]
+        debug = normalize_baseline_log({}, run_id="debug", challenge_id="synthetic", dataset_version="v", verification="matched")
+        summary = aggregate_records(records + [debug], benchmark_run_ids=[r.run_id for r in records])["overall"]
+        self.assertEqual(summary["benchmark_runs"], 10)
+        self.assertEqual(summary["benchmark_success_rate"], 0.3)
+        self.assertEqual(summary["verified_only_success_rate"], 0.6)
+        self.assertEqual(summary["benchmark_failure_types"], {"checker_error": 1, "no_flag": 3, "timeout": 1, "wrong_flag": 2})
+        self.assertEqual(summary["success_rate"], 4 / 9)  # legacy non-None success formula
+        self.assertIsNone(aggregate_records(records)["overall"]["benchmark_success_rate"])
+        self.assertIsNone(aggregate_records([], benchmark_run_ids=[])["overall"]["verified_only_success_rate"])
+        self.assertIsNone(aggregate_records([], benchmark_run_ids=[])["overall"]["benchmark_success_rate"])
+        with self.assertRaises(ValueError):
+            aggregate_records(records, benchmark_run_ids=["missing-id"])
+        missing = replace(records[0], run_id="missing", status="missing", success=None)
+        missing_summary = aggregate_records([missing], benchmark_run_ids=["missing"])["overall"]
+        self.assertEqual(missing_summary["benchmark_missing_runs"], 1)
+        self.assertEqual(missing_summary["benchmark_success_rate"], 0.0)
+        running = replace(missing, status="running")
+        with self.assertRaises(ValueError):
+            aggregate_records([running], benchmark_run_ids=["missing"])
 
 
 if __name__ == "__main__":

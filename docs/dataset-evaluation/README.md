@@ -36,7 +36,7 @@ flowchart LR
 
 Flag không đi qua public catalog, Web UI, agent prompt, artifact copy list,
 hay evaluation export. Backend giữ expected value từ private NYU metadata và
-chỉ truyền boolean `flag_verified` cho normalizer.
+chỉ truyền kết quả xác minh tin cậy cho normalizer.
 
 ```mermaid
 sequenceDiagram
@@ -46,8 +46,8 @@ sequenceDiagram
     participant Evaluation
     Agent->>Backend: candidate submission
     Backend->>TrustedChecker: candidate + expected value (private)
-    TrustedChecker-->>Backend: exact match boolean
-    Backend->>Evaluation: log facts + flag_verified boolean
+    TrustedChecker-->>Backend: verification outcome
+    Backend->>Evaluation: log facts + verification outcome
     Evaluation-->>Backend: redacted record / metrics
 ```
 
@@ -150,21 +150,83 @@ trim/heuristic. Hai input là private Backend data; object trả về chỉ có
 ```text
 run_id, challenge_id, dataset_version, agent_version, model, attempt,
 status, success, duration_seconds, rounds, tool_calls, token_usage,
-estimated_cost, failure_type, error_message, category
+estimated_cost, failure_type, error_message, category, operational_failure_type
 ```
 
-Trường thiếu dùng `null`, không đoán. `raw_log["solved"]` không bao giờ đủ
-để `success=True`: chỉ `flag_verified=True` từ trusted checker tạo
-`verified_success`. Claim chưa kiểm chứng là `unverified` và bị loại khỏi mẫu
-số success rate. Error text redact pattern flag/API key/secret trước export;
-raw conversation/log không được export.
+Trường thiếu dùng `null`, không đoán. `raw_log["solved"]` không xác nhận
+thành công. Backend gọi `normalize_baseline_log(raw_log, *, run_id,
+challenge_id, dataset_version, verification=None, flag_verified=None, ...)`;
+`verification` là string từ worker tin cậy:
 
-`aggregate_records` trả số run, verified/unverified, success rate trên
-**verified runs**, duration/rounds/tools trung bình khi có dữ liệu, tổng cost
-khi có dữ liệu, failure taxonomy, breakdown challenge/category. Taxonomy gồm
-`wrong_flag`, `timeout`, `missing_data`, `challenge_environment`,
-`configuration`, `model`, `tool`, `agent`; đây là phân loại vận hành từ error
-đã redact, không là kết luận nguyên nhân gốc.
+| `verification` | `status` | `success` | `failure_type` |
+| --- | --- | --- | --- |
+| `matched` | `verified_success` | `True` | `None` |
+| `wrong_flag` | `verified_failure` | `False` | `wrong_flag` |
+| `no_flag` | `no_flag` | `False` | `no_flag` |
+| `checker_error` | `checker_error` | `None` | `checker_error` |
+| `None` | `unverified` hoặc `error` | `None` | taxonomy vận hành nếu có lỗi |
+
+`no_flag` dành cho lượt kết thúc bình thường; nếu log có lỗi vận hành, trạng
+thái là `error` với nguyên nhân vận hành. `matched` hoặc `wrong_flag` vẫn giữ
+kết quả tin cậy khi log có lỗi; `operational_failure_type` và `error_message`
+giữ thông tin chẩn đoán đã redact. Error text chỉ được lọc theo pattern, không
+đảm bảo phát hiện mọi secret: caller phải tránh gửi dữ liệu nhạy cảm vào log.
+
+Legacy `flag_verified=True/False` tương đương `matched/wrong_flag`;
+`None` không xác minh. Nếu truyền đồng thời, chỉ cặp tương đương được chấp
+nhận, cặp mâu thuẫn hoặc giá trị không hợp lệ gây `ValueError`.
+
+```python
+from dataset_evaluation.results import normalize_baseline_log
+from dataset_evaluation.metrics import aggregate_records
+
+record = normalize_baseline_log(
+    {"rounds": 2}, run_id="run-001", challenge_id="2015q-rev-wyvern",
+    dataset_version="v20250206", verification="no_flag",
+)
+summary = aggregate_records([record], benchmark_run_ids=[record.run_id])
+```
+
+Runner chọn tường minh `benchmark_run_ids` theo experiment plan; chỉ chọn lượt
+đã kết thúc, bị lỗi hoặc có record `status="missing"` do runner tạo. Nếu bỏ
+tham số, hai benchmark rate và benchmark counts là `None`; danh sách rỗng cho
+count 0 và rate `None`. ID thiếu record, trùng record ID hoặc record chưa kết
+thúc được chọn gây `ValueError`. Debug/unit test và run đang chạy không được
+chọn; thư viện không tự suy đoán missing run từ plan. Caller phải tạo record
+missing cho mỗi lượt thiếu cần tính vào benchmark.
+
+Đối chiếu `origin/feature/backend` tại commit `95b9927`: Backend hiện gọi
+`aggregate_records(records_of(attempted))` không truyền `benchmark_run_ids`,
+nên hai rate mới trong khối `evaluation` là `None`. Khối `benchmark` do Backend
+tự tính có `benchmark_success_rate` và `verified_success_rate` (tên khác với
+`verified_only_success_rate`); hiện mẫu số là các run đã có record, không tự
+bao gồm run thiếu record. Nếu dùng metric của module, TV2 cần chọn các run
+thuộc experiment plan và tạo record `missing` tương ứng, rồi truyền ID vào
+`aggregate_records`. Schema JSON/CSV thêm trường tùy chọn
+`operational_failure_type`; consumer có danh sách cột cố định cần cập nhật.
+
+Trong tập được chọn, `benchmark_success_rate = matched / tất cả lượt`, gồm
+wrong flag, no flag, crash, timeout, lỗi kết nối, checker error và missing;
+`verified_only_success_rate = matched / (matched + wrong_flag)`. Mẫu số 0 trả
+`None`. Các nhóm challenge/category dùng cùng phạm vi được chọn. Count theo
+outcome, `benchmark_failure_types` và operational error giúp giải thích kết quả.
+Các count không có tiền tố `benchmark_` áp dụng cho toàn bộ record truyền vào.
+
+Trường cũ `success_rate` giữ nguyên công thức **toàn bộ record có success
+khác None**: `success=True / (success=True + success=False)`, không lọc theo
+benchmark IDs. Vì `no_flag` mới có `success=False`, nó nằm trong mẫu số cũ;
+đừng dùng `success_rate` thay cho hai metric mới. Tương tự, `verified_runs`,
+`verified_failures`, `unverified_runs` giữ semantics cũ dựa trên `success`,
+không phải số lần checker so sánh flag. `matched_runs` và `wrong_flag_runs`
+mới phân biệt kết quả so sánh. Các aggregate duration/rounds/tools/cost vẫn
+tính theo toàn bộ record được truyền, không riêng scope benchmark.
+
+Các tỉ lệ trên tính theo lượt chạy. Điểm benchmark theo challenge trên toàn bộ
+test split NYU là phép tổng hợp khác, cần experiment plan, số attempt và quy
+tắc chấm challenge cụ thể; các hàm này chưa tự tính điểm đó. Taxonomy lỗi
+gồm `wrong_flag`, `no_flag`, `checker_error`, `timeout`, `missing_data`,
+`challenge_environment`, `configuration`, `model`, `tool`, `agent`; phân
+loại từ thông điệp không khẳng định nguyên nhân gốc.
 
 Xuất qua `export_records_json`, `export_records_csv`,
 `export_aggregate_json`. Chỉ dùng private/ignored output storage, không chứa
@@ -353,11 +415,9 @@ Trên Windows, từ root repository và với venv Mốc 2A đã có:
 .\.venv-dataset\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Trên Linux có Python 3 tương thích, từ root repository: tạo thư mục tạm local
-đã ignore nếu chưa có, sau đó chạy:
+Trên Linux có Python 3 tương thích, từ root repository:
 
 ```bash
-mkdir -p .tmp
 python3 -m unittest discover -s tests -v
 ```
 

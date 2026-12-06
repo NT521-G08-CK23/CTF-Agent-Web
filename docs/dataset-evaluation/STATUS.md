@@ -10,6 +10,11 @@ Codex chưa chạy lại smoke test trong phiên này.
 | Mốc 2C | PARTIAL | Catalog và runtime contract có unit test; chờ tích hợp Backend/Agent và NYU lifecycle thật. |
 | Mốc 3 | PARTIAL | Evaluation code và synthetic unit test đã có; chưa có trial thật. |
 
+Mốc 3A bổ sung contract `verification` và hai tỷ lệ theo run trong scope
+benchmark do caller chọn. Legacy `flag_verified` và `success_rate` được giữ;
+chi tiết contract và giới hạn nằm trong [README](README.md). Chưa tích hợp
+Backend/Agent thật hay tính score challenge trên toàn bộ NYU test split.
+
 ## Chủ máy báo kết quả thực tế
 
 - Ubuntu 24.04 LTS, WSL 3.0.5.0; distro được cài tại ổ D: bằng

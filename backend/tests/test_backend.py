@@ -99,7 +99,7 @@ def env(tmp_path, monkeypatch):
         base = dict(
             agent_dir=REPO_ROOT, agent_python=sys.executable,
             agent_args=("backend/tools/fake_agent.py",), agent_version="fake-agent",
-            models=("claude-opus-5-5", "claude-sonnet-5-5"), default_model="claude-opus-5-5",
+            models=("z-ai/glm-5.3", "deepseek/deepseek-v4.1-flash"), default_model="z-ai/glm-5.3",
             default_max_rounds=10, default_max_cost=10.0,
             backend_url=f"http://127.0.0.1:{port}", max_submissions=50,
             manifest_path=manifest, dataset_json=dataset_json, runtime_mode="compose",
@@ -162,17 +162,17 @@ def spec_of(env, run_id):
 # ------------------------------------------------------------ verification
 def test_matched_run_full_protocol(env):
     client = env()
-    run_id = start(client, "2099q-pwn-right", model="claude-sonnet-5-5", max_rounds=7, label="pilot")
+    run_id = start(client, "2099q-pwn-right", model="deepseek/deepseek-v4.1-flash", max_rounds=7, label="pilot")
     run = wait(client, run_id)
     assert run["state"] == "finished", run
     assert run["verification"] == "matched" and run["submissions"] == 1
     assert run["eval_status"] == "verified_success" and run["success"] == 1
     rec = run["record"]
-    assert rec["model"] == "claude-sonnet-5-5" and rec["tool_calls"] == 4 and rec["rounds"] == 3
+    assert rec["model"] == "deepseek/deepseek-v4.1-flash" and rec["tool_calls"] == 4 and rec["rounds"] == 3
     assert rec["duration_seconds"] is not None and rec["token_usage"]["total_tokens"] == 1200
 
     spec = spec_of(env, run_id)
-    assert spec["challenge"] == "2099q-pwn-right" and spec["model"] == "claude-sonnet-5-5"
+    assert spec["challenge"] == "2099q-pwn-right" and spec["model"] == "deepseek/deepseek-v4.1-flash"
     assert spec["max_rounds"] == 7 and spec["verify_mode"] == "remote"
     assert (spec["host"], spec["port"]) == ("warmup-box", 8000)      # backend owns the container
     assert spec["verify_url"].startswith(f"http://127.0.0.1:") and "token=" in spec["verify_url"]
@@ -390,7 +390,7 @@ def test_attempts_list_and_models(env):
     assert [r["attempt"] for r in runs] == [1, 2, 3]
     page = client.get("/runs?limit=2").json()
     assert page["total"] == 3 and [r["id"] for r in page["items"]] == ids[::-1][:2]
-    assert client.get("/models").json()["default"] == "claude-opus-5-5"
+    assert client.get("/models").json()["default"] == "z-ai/glm-5.3"
 
 
 # -------------------------------------------------------------- validation
@@ -420,7 +420,16 @@ def test_old_schema_and_interrupted_runs(env):
     assert client.get("/runs").json()["total"] == 0
     db = Database(data / "app.db")
     stuck = db.create_run(challenge_id="x", category=None, split="development",
-                          model="claude-opus-5-5", max_rounds=1, max_cost=1.0)
+                          model="z-ai/glm-5.3", max_rounds=1, max_cost=1.0)
     db.update_run(stuck["id"], state="running")
     db2 = Database(data / "app.db")
     assert [r["id"] for r in db2.fail_interrupted()] == [stuck["id"]]
+
+
+def test_models_follow_agent_supported_models(tmp_path):
+    from backend.app.config import agent_supported_models
+    runner = tmp_path / "runner.py"
+    runner.write_text('import x\nSUPPORTED_MODELS = ("a/m1", "b/m2")\n')
+    assert agent_supported_models(runner) == ("a/m1", "b/m2")
+    assert agent_supported_models(REPO_ROOT / "agent" / "runner.py")[0] == "z-ai/glm-5.3"
+    assert agent_supported_models(tmp_path / "missing.py")      # falls back, never empty

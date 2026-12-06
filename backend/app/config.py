@@ -6,6 +6,7 @@ Docker (RUNTIME_MODE=none). See backend/README.md for the real agent.
 """
 from __future__ import annotations
 
+import ast
 import logging
 import os
 import shlex
@@ -18,7 +19,27 @@ REPO_ROOT = BACKEND_DIR.parent
 
 log = logging.getLogger("config")
 
-DEFAULT_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")  # agent SUPPORTED_MODELS
+FALLBACK_MODELS = ("z-ai/glm-5.3", "z-ai/glm-5.3-flash-thirdparty", "deepseek/deepseek-v4.1-flash")
+
+
+def agent_supported_models(runner: Path = REPO_ROOT / "agent" / "runner.py") -> tuple[str, ...]:
+    """Read SUPPORTED_MODELS from agent/runner.py without importing it (it needs the
+    NYU baseline), so the backend never offers a model the agent would reject."""
+    try:
+        tree = ast.parse(runner.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return FALLBACK_MODELS
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "SUPPORTED_MODELS" for t in node.targets):
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                break
+            models = tuple(m for m in value if isinstance(m, str))
+            if models:
+                return models
+    return FALLBACK_MODELS
 
 
 @dataclass(frozen=True)
@@ -70,7 +91,9 @@ class Settings:
         data_dir = Path(env("DATA_DIR", str(BACKEND_DIR / "data"))).resolve()
         dataset_json = env("NYU_DATASET_JSON")
         origins = env("CORS_ORIGINS")
-        models = tuple(m.strip() for m in env("AGENT_MODELS", ",".join(DEFAULT_MODELS)).split(",") if m.strip())
+        override = env("AGENT_MODELS")
+        models = (tuple(m.strip() for m in override.split(",") if m.strip())
+                  if override else agent_supported_models())
         return cls(
             agent_dir=Path(env("AGENT_DIR", str(REPO_ROOT))).resolve(),
             agent_python=env("AGENT_PYTHON", sys.executable),

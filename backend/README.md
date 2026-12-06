@@ -63,7 +63,7 @@ Mặc định dùng `backend/tools/fake_agent.py` (đọc RunSpec, in NDJSON, PO
 
 ```bash
 bash scripts/setup_agent.sh            # TV3: baseline + agent/.venv + image ctfenv + network ctfnet
-cp agent/.env.example .env             # nạp ANTHROPIC_API_KEY (không commit)
+cp .env.example .env                   # nạp key (ANTHROPIC_API_KEY, hoặc ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL của gateway); không commit
 
 export AGENT_PYTHON=$PWD/agent/.venv/bin/python
 export AGENT_ARGS="-m agent.runner"
@@ -83,7 +83,7 @@ uvicorn backend.app.main:app --port 8000      # BACKEND_URL mặc định http:/
 | GET | `/health` | `runtime_mode`, có dataset private / chấm flag được không |
 | GET | `/dataset` | danh tính dataset |
 | GET | `/challenges` | metadata public: `id, name, category, description, agent_files` |
-| GET | `/models` | model hỗ trợ + mặc định `max_rounds`, `max_cost` |
+| GET | `/models` | model hỗ trợ (đọc tự động từ `SUPPORTED_MODELS` của `agent/runner.py`) + mặc định `max_rounds`, `max_cost` |
 | POST | `/runs` | `{challenge_id, model?, max_rounds?, max_cost?, label?}` → 201 |
 | GET | `/runs` | lọc `state`, `challenge_id`, `batch_id`; `limit`, `offset` → `{items,total}` |
 | GET | `/runs/{id}` | run row: `verification`, `submissions`, `record` (EvaluationRecord) … |

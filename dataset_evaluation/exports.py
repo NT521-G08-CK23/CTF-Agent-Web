@@ -27,6 +27,7 @@ _CSV_FIELDS = (
     "failure_type",
     "error_message",
     "category",
+    "operational_failure_type",
 )
 
 

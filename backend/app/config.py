@@ -13,11 +13,16 @@ import shlex
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = BACKEND_DIR.parent
 
 log = logging.getLogger("config")
+
+# Not 8000: many CSAW challenges (pwn-warmup, crypto-sleeping_guard, ...) publish
+# 127.0.0.1:8000 on the host, which would collide with uvicorn's default port.
+DEFAULT_BACKEND_PORT = 8100
 
 FALLBACK_MODELS = ("z-ai/glm-5.3", "z-ai/glm-5.3-flash-thirdparty", "deepseek/deepseek-v4.1-flash")
 
@@ -80,6 +85,10 @@ class Settings:
 
     def effective(self) -> "Settings":
         """Challenges publish fixed ports and the agent uses one ctfenv setup: run sequentially."""
+        if self.runtime_mode == "compose" and urlsplit(self.backend_url).port == 8000:
+            log.warning("BACKEND_URL uses port 8000, which CSAW challenges publish on the host: "
+                        "compose up will fail. Run uvicorn on %s and set BACKEND_URL to match.",
+                        DEFAULT_BACKEND_PORT)
         if self.runtime_mode == "compose" and self.max_concurrent > 1:
             log.warning("RUNTIME_MODE=compose: forcing MAX_CONCURRENT=1")
             return replace(self, max_concurrent=1)
@@ -103,7 +112,7 @@ class Settings:
             default_model=env("DEFAULT_MODEL", models[0]),
             default_max_rounds=int(env("DEFAULT_MAX_ROUNDS", "10")),
             default_max_cost=float(env("DEFAULT_MAX_COST", "10.0")),
-            backend_url=env("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/"),
+            backend_url=env("BACKEND_URL", f"http://127.0.0.1:{DEFAULT_BACKEND_PORT}").rstrip("/"),
             max_submissions=int(env("MAX_SUBMISSIONS", "50")),
             manifest_path=Path(env("MANIFEST_PATH", str(
                 REPO_ROOT / "dataset" / "manifests" / "nyu-ctf-bench-v20250206-pilots.public.json"))).resolve(),

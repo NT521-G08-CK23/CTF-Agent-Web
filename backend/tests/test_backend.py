@@ -459,3 +459,14 @@ def test_models_follow_agent_supported_models(tmp_path):
     assert agent_supported_models(runner) == ("a/m1", "b/m2")
     assert agent_supported_models(REPO_ROOT / "agent" / "runner.py")[0] == "z-ai/glm-5.3"
     assert agent_supported_models(tmp_path / "missing.py")      # falls back, never empty
+
+
+def test_default_port_avoids_challenge_port(monkeypatch, caplog):
+    from backend.app.config import DEFAULT_BACKEND_PORT
+    monkeypatch.delenv("BACKEND_URL", raising=False)
+    assert Settings.from_env().backend_url.endswith(f":{DEFAULT_BACKEND_PORT}") and DEFAULT_BACKEND_PORT != 8000
+    monkeypatch.setenv("BACKEND_URL", "http://127.0.0.1:8000")
+    monkeypatch.setenv("RUNTIME_MODE", "compose")
+    with caplog.at_level("WARNING"):
+        Settings.from_env().effective()
+    assert "port 8000" in caplog.text

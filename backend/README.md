@@ -28,13 +28,21 @@ Backend tự quyết `verification` từ các lần nộp flag **chính nó đã
 | `checker_error` | backend không chấm được (thiếu dataset private / không đọc được flag) |
 | `null` + `error` | agent crash, timeout, lỗi kết nối |
 
-`GET /stats` → `benchmark`:
-- `benchmark_success_rate` = matched / số lượt agent đã chạy (mọi trường hợp khác đều tính thất bại)
-- `verified_success_rate` = matched / (matched + wrong_flag)
-- `outcomes` (đếm theo từng loại trên), `pass_at_k` (challenge có ≥1 lượt matched), chia `by_category`, `by_model`.
+`GET /stats` dùng `aggregate_records` của TV4 theo đúng hợp đồng trong `docs/dataset-evaluation/README.md`:
 
-`evaluation` là `aggregate_records` của TV4. Khi `normalize_baseline_log` có tham số `verification`,
-backend tự truyền giá trị 4 loại; bản hiện tại thì truyền `flag_verified` (matched → True, wrong_flag → False).
+- **Một batch là một experiment plan.** `GET /stats?batch_id=N` chọn mọi run đã kết thúc của batch làm
+  `benchmark_run_ids`. Run kết thúc mà không có kết quả (compose lỗi trước khi agent chạy, hoặc bị hủy)
+  được tạo record `status="missing"`, nên vẫn tính là thất bại. Run đang `queued/running` không được chọn.
+- `evaluation.overall.benchmark_success_rate` = matched / mọi lượt trong scope;
+  `verified_only_success_rate` = matched / (matched + wrong_flag); kèm `benchmark_*_runs`,
+  `benchmark_failure_types`, và cùng các số đó theo `by_challenge`, `by_category`.
+- Thêm của backend: `by_model` (tóm tắt theo model) và `pass_at_k` (challenge có ≥1 lượt matched / số challenge).
+- Không truyền `batch_id` (run lẻ, debug) thì không có scope: hai benchmark rate là `None`, như hợp đồng quy định.
+- `GET /export/records.csv?batch_id=N` xuất cả record `missing`, có cột `operational_failure_type`.
+
+**Chạy thí nghiệm:** tạo batch bằng `POST /batches`
+(`{"challenge_ids": [...], "repeats": 5, "model": "...", "max_rounds": 50, "note": "..."}`), đợi xong,
+rồi lấy `/stats?batch_id=` và `/export/records.csv?batch_id=` cho báo cáo.
 
 ## Bảo mật
 
@@ -52,7 +60,7 @@ Từ **thư mục gốc repo**, trong WSL:
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r backend/requirements-dev.txt
-pytest backend/tests -q                         # 22 test, agent giả nói đúng giao thức TV3
+pytest backend/tests -q                         # 24 test, agent giả nói đúng giao thức TV3
 uvicorn backend.app.main:app --reload           # Swagger: http://localhost:8000/docs
 ```
 
@@ -93,8 +101,8 @@ uvicorn backend.app.main:app --port 8000      # BACKEND_URL mặc định http:/
 | POST | `/runs/{id}/verify` | **chỉ agent gọi** (`?token=`), body `{run_id, flag}` → `{matched}` |
 | POST | `/batches` | `{challenge_ids[], repeats, model?, max_rounds?, max_cost?, label?, note?}` |
 | GET | `/batches/{id}` | tiến độ batch |
-| GET | `/stats` | `benchmark` (2 chỉ số + pass@k) và `evaluation` (aggregate của TV4) |
-| GET | `/export/records.csv` | CSV theo `export_records_csv` của TV4 |
+| GET | `/stats` | `aggregate_records` của TV4; `?batch_id=` để có 2 benchmark rate + pass@k |
+| GET | `/export/records.csv` | CSV theo `export_records_csv` của TV4 (`?batch_id=` kèm record missing) |
 
 ### Cho frontend (TV1)
 

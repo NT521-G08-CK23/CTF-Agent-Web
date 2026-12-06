@@ -27,7 +27,7 @@ from .redact import redact_obj
 from .runner import RunManager, VerifyError
 from .runtime_docker import ComposeRuntime, NoopRuntime
 from .schemas import BatchCreate, RunCreate, RunOptions, VerifyRequest
-from .stats import compute_stats, records_of
+from .stats import compute_stats, export_records
 
 HEARTBEAT_S = 15
 log = logging.getLogger("backend")
@@ -246,12 +246,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ---- dashboard & exports ---------------------------------------------
     @app.get("/stats")
     async def stats(request: Request, batch_id: int | None = None):
-        return compute_stats(request.app.state.db.all_runs(batch_id))
+        """Team aggregate_records. With batch_id the batch is the benchmark scope
+        (benchmark_success_rate, verified_only_success_rate, pass@k); without it
+        those are None (ad-hoc runs are not a benchmark)."""
+        return compute_stats(request.app.state.db.all_runs(batch_id), batch_id=batch_id,
+                             dataset_version=request.app.state.catalog.identity.source_tag,
+                             agent_version=settings.agent_version)
 
     @app.get("/export/records.csv")
     async def export_csv(request: Request, batch_id: int | None = None):
-        """CSV in the team's EvaluationRecord format (dataset_evaluation.exports)."""
-        records = records_of(request.app.state.db.all_runs(batch_id))
+        """CSV in the team's EvaluationRecord format (dataset_evaluation.exports);
+        with batch_id, runs without a result are exported as status=missing."""
+        records = export_records(request.app.state.db.all_runs(batch_id), batch_id=batch_id,
+                                 dataset_version=request.app.state.catalog.identity.source_tag,
+                                 agent_version=settings.agent_version)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "records.csv"
             export_records_csv(path, records)

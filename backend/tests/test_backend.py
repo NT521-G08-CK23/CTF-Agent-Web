@@ -372,15 +372,41 @@ def test_batch_benchmark_stats_and_csv(env):
     runs = [wait(client, rid) for rid in batch["run_ids"]]
     assert [x["attempt"] for x in runs] == [1, 1, 1, 1, 2, 2, 2, 2]
 
-    bench = client.get(f"/stats?batch_id={batch['id']}").json()["benchmark"]["overall"]
-    assert bench["attempts"] == 8 and bench["matched"] == 2
-    assert bench["benchmark_success_rate"] == 0.25          # no_flag and crash count as failures
-    assert bench["verified_success_rate"] == 0.5            # matched / (matched + wrong_flag)
-    assert bench["outcomes"] == {"matched": 2, "wrong_flag": 2, "no_flag": 2, "agent": 2}
-    assert bench["pass_at_k"] == {"challenges": 4, "solved": 1, "rate": 0.25}
+    stats = client.get(f"/stats?batch_id={batch['id']}").json()
+    ov = stats["evaluation"]["overall"]
+    assert stats["scope"] == {"batch_id": batch["id"], "benchmark_runs": 8}
+    assert ov["benchmark_runs"] == 8 and ov["benchmark_matched_runs"] == 2
+    assert ov["benchmark_success_rate"] == 0.25          # no_flag and crash count as failures
+    assert ov["verified_only_success_rate"] == 0.5       # matched / (matched + wrong_flag)
+    assert ov["benchmark_no_flag_runs"] == 2 and ov["benchmark_wrong_flag_runs"] == 2
+    assert ov["benchmark_failure_types"] == {"agent": 2, "no_flag": 2, "wrong_flag": 2}
+    assert stats["pass_at_k"]["overall"] == {"challenges": 4, "solved": 1, "rate": 0.25}
+    assert stats["by_model"]["z-ai/glm-5.3"]["benchmark_success_rate"] == 0.25
+    statuses = {r["record"]["status"] for r in runs}
+    assert statuses == {"verified_success", "verified_failure", "no_flag", "error"}
+
+    # ad-hoc stats (no batch) are not a benchmark: rates stay None, per the team contract
+    adhoc = client.get("/stats").json()
+    assert adhoc["scope"] is None and adhoc["pass_at_k"] is None
+    assert adhoc["evaluation"]["overall"]["benchmark_success_rate"] is None
+    assert adhoc["evaluation"]["overall"]["matched_runs"] == 2
 
     csv_lines = client.get(f"/export/records.csv?batch_id={batch['id']}").text.strip().splitlines()
     assert len(csv_lines) == 9 and csv_lines[0].startswith("run_id,challenge_id,dataset_version")
+    assert csv_lines[0].endswith("operational_failure_type")
+
+
+def test_batch_runs_without_result_count_as_missing(env, monkeypatch):
+    monkeypatch.setenv("FAKE_DOCKER_FAIL", "up")      # pwn: compose fails -> agent never runs
+    client = env()
+    batch = client.post("/batches", json={"challenge_ids": ["2099q-pwn-right", "2099q-rev-right"]}).json()
+    runs = [wait(client, rid) for rid in batch["run_ids"]]
+    assert [r["state"] for r in runs] == ["failed", "finished"] and runs[0]["record"] is None
+    ov = client.get(f"/stats?batch_id={batch['id']}").json()["evaluation"]["overall"]
+    assert ov["benchmark_runs"] == 2 and ov["benchmark_missing_runs"] == 1
+    assert ov["benchmark_success_rate"] == 0.5 and ov["verified_only_success_rate"] == 1.0
+    csv_text = client.get(f"/export/records.csv?batch_id={batch['id']}").text
+    assert ",missing," in csv_text
 
 
 def test_attempts_list_and_models(env):

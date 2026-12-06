@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 if [ ! -d agent/baseline ]; then
   git clone --depth 1 --branch 20250206 https://github.com/NYU-LLM-CTF/nyuctf_agents.git agent/baseline
 fi
+touch agent/baseline/keys.cfg   # baseline bắt buộc file này tồn tại (keys thật mình dùng .env)
+# Vá pip mirror cho Dockerfile (mạng về PyPI mặc định quá chậm) — tự áp mỗi lần chạy
+sed -i 's|RUN pip install -U pip$|RUN pip install -U pip -i https://pypi.tuna.tsinghua.edu.cn/simple|; s|RUN pip install pwntools gmpy2 angr chepy$|RUN pip install pwntools gmpy2 angr chepy -i https://pypi.tuna.tsinghua.edu.cn/simple|' agent/baseline/Dockerfile
 
 # 2. Python deps trong venv (Ubuntu 24 chặn pip system-wide)
 if [ ! -d agent/.venv ]; then

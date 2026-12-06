@@ -1,0 +1,8 @@
+{
+  "run_id": "test1",
+  "challenge": "2016q-pwn-warmup",
+  "model": "z-ai/glm-5.3",
+  "max_rounds": 50,
+  "max_cost": 10.0,
+  "verify_mode": "local"
+}

@@ -22,6 +22,10 @@
 </p>
 
 <p align="center">
+  <img src="screenshots/workspace.png" alt="CTF Agent Web — Workspace" width="800">
+</p>
+
+<p align="center">
   <a href="#kiến-trúc--luồng-hoạt-động">Kiến trúc</a> ·
   <a href="#tính-năng-chính">Tính năng</a> ·
   <a href="#cài-đặt--chạy-nhanh">Chạy nhanh</a> ·
@@ -225,6 +229,8 @@ CTF-Agent-Web/
 │   └── .env.example            # Mẫu cấu hình môi trường Frontend
 ├── docs/
 │   └── database-schema.md      # Thiết kế Database (ERD, SQL DDL, log & bảo mật)
+├── screenshots/
+│   └── workspace.png           # Ảnh chụp minh họa giao diện Web UI
 ├── README.md                   # Tài liệu & hướng dẫn chạy Frontend
 └── .gitignore
 ```

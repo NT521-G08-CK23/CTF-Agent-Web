@@ -1,7 +1,7 @@
 """FastAPI app: REST API + SSE log stream for the NYU CTF agent web UI.
 
 Run from the repository root (so `dataset_evaluation` is importable):
-    uvicorn backend.app.main:app --reload
+    uvicorn backend.app.main:app --reload --port 8100
 """
 from __future__ import annotations
 
@@ -135,6 +135,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/runs/{run_id}")
     async def get_run(run_id: int, request: Request):
         return get_run_or_404(request, run_id)
+
+    @app.get("/runs/{run_id}/flag")
+    async def get_run_flag(run_id: int, request: Request):
+        """Return the matched flag only after backend verification succeeded."""
+        run = get_run_or_404(request, run_id)
+        if run.get("verification") != "matched":
+            raise HTTPException(404, "flag unavailable for unmatched run")
+        flag = request.app.state.store.expected_flag(run["challenge_id"])
+        if not flag:
+            raise HTTPException(404, "flag unavailable")
+        return {"flag": flag}
 
     @app.post("/runs/{run_id}/cancel")
     async def cancel_run(run_id: int, request: Request):

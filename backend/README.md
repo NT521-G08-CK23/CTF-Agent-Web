@@ -61,7 +61,7 @@ Từ **thư mục gốc repo**, trong WSL:
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r backend/requirements-dev.txt
 pytest backend/tests -q                         # 24 test, agent giả nói đúng giao thức TV3
-uvicorn backend.app.main:app --reload           # Swagger: http://localhost:8000/docs
+uvicorn backend.app.main:app --reload --port 8100   # Swagger: http://localhost:8100/docs
 ```
 
 Mặc định dùng `backend/tools/fake_agent.py` (đọc RunSpec, in NDJSON, POST verify, ghi log như agent thật),
@@ -78,7 +78,7 @@ export AGENT_ARGS="-m agent.runner"
 export AGENT_VERSION=nyuctf-baseline-20250206+tv3
 export NYU_DATASET_JSON=/đường/dẫn/NYU_CTF_Bench/development_dataset.json   # PRIVATE
 export RUNTIME_MODE=compose
-uvicorn backend.app.main:app --port 8000      # BACKEND_URL mặc định http://127.0.0.1:8000
+uvicorn backend.app.main:app --port 8100      # BACKEND_URL mặc định http://127.0.0.1:8100
 ```
 
 `BACKEND_URL` phải là địa chỉ mà tiến trình agent (chạy trên host, không phải trong container) gọi tới được.

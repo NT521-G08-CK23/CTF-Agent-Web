@@ -103,7 +103,7 @@ class Settings:
             default_model=env("DEFAULT_MODEL", models[0]),
             default_max_rounds=int(env("DEFAULT_MAX_ROUNDS", "50")),
             default_max_cost=float(env("DEFAULT_MAX_COST", "10.0")),
-            backend_url=env("BACKEND_URL", "http://127.0.0.1:8000").rstrip("/"),
+            backend_url=env("BACKEND_URL", "http://127.0.0.1:8100").rstrip("/"),
             max_submissions=int(env("MAX_SUBMISSIONS", "50")),
             manifest_path=Path(env("MANIFEST_PATH", str(
                 REPO_ROOT / "dataset" / "manifests" / "nyu-ctf-bench-v20250206-pilots.public.json"))).resolve(),

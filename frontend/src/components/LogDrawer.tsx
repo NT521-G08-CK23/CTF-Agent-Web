@@ -103,7 +103,7 @@ export function LogDrawer({
         "drawer",
         open ? "" : "is-collapsed",
         resizing ? "is-resizing" : "",
-        sidebarOpen ? "drawer--with-sidebar" : "",
+        sidebarOpen ? "drawer--with-sidebar" : "drawer--full-bleed",
       ]
         .filter(Boolean)
         .join(" ")}

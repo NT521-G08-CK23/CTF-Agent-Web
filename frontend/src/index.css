@@ -467,6 +467,8 @@ a:focus-visible {
   .page-stage--workspace.is-exiting .stagger-l,
   .page-stage--workspace.is-exiting .stagger-r,
   .page-stage--workspace.is-exiting .stagger-fade,
+  .topbar nav button::after,
+  .topbar nav button.is-active::after,
   .page-layer--leaving,
   .canvas.is-fading-out,
   .sidebar-shell,
@@ -988,18 +990,40 @@ a:focus-visible {
   color: var(--text);
 }
 .topbar nav {
-  display: flex;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: repeat(3, 156px);
+  gap: 8px;
   height: 100%;
 }
 .topbar nav button {
+  width: 100%;
   height: 100%;
-  padding: 0 18px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 13px;
   color: var(--text-2);
   position: relative;
   white-space: nowrap;
   transition: color 0.15s ease;
+}
+.topbar nav button::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -1px;
+  width: 100%;
+  height: 1.75px;
+  border-radius: 999px;
+  background: var(--text);
+  transform-origin: center;
+  transform: translateX(-50%) scaleX(0);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .topbar nav button:hover {
   color: var(--text);
@@ -1009,13 +1033,23 @@ a:focus-visible {
   font-weight: 600;
 }
 .topbar nav button.is-active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1.5px;
-  background: var(--text);
+  transform: translateX(-50%) scaleX(1);
+  opacity: 1;
+  animation: nav-dot-expand 460ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+@keyframes nav-dot-expand {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scaleX(0.015);
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(-50%) scaleX(0.025);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) scaleX(1);
+  }
 }
 .topbar__right {
   justify-self: end;
@@ -1146,7 +1180,7 @@ a:focus-visible {
   color: var(--text);
 }
 .rail__btn--danger {
-  margin-top: auto;
+  margin-top: 8px;
   color: var(--red);
   background: var(--red-bg);
 }
@@ -1534,7 +1568,6 @@ a:focus-visible {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
   background: var(--white);
 }
 .canvas.is-fading-out {
@@ -1552,7 +1585,6 @@ a:focus-visible {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
 }
 .run-view__body {
   flex: 1;
@@ -2304,27 +2336,46 @@ a:focus-visible {
   color: var(--text);
 }
 
-/* Docked Real-time System Log (VS Code resizable, zero horizontal overflow, crisp T-junction) */
+/* Docked Real-time System Log (VS Code resizable, zero horizontal overflow, full-bleed when rail collapsed) */
 .drawer {
   position: relative;
+  z-index: 4;
   flex-shrink: 0;
   width: 100%;
   min-width: 0;
   overflow: hidden;
   background: var(--drawer-body-bg);
   border-top: 1px solid var(--callout-border);
+  border-left: 1px solid transparent;
   display: flex;
   flex-direction: column;
-  transition: height 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    height 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-left-color 300ms ease;
 }
 .drawer.is-resizing {
-  transition: none;
+  transition:
+    margin-left 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-left-color 300ms ease;
 }
 .drawer.is-collapsed {
   height: 36px !important;
 }
+.drawer--full-bleed {
+  margin-left: -48px;
+  width: calc(100% + 48px);
+}
+.drawer--full-bleed .drawer__bar,
+.drawer--full-bleed .drawer__body {
+  padding-left: 24px;
+}
 .drawer--with-sidebar {
-  border-left: 1px solid var(--drawer-left-border);
+  margin-left: 0;
+  width: 100%;
+  border-left-color: var(--drawer-left-border);
 }
 
 /* 5px VS Code-style top resize handle with 2px #1A73E8 indicator on hover/drag */

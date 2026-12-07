@@ -220,3 +220,7 @@ __marimo__/
 .streamlit/secrets.toml
 backend-ref/
 evaluation-ref/
+
+# Keep frontend utility source directory tracked (do not match Python lib/ rule)
+!frontend/src/lib/
+!frontend/src/lib/**

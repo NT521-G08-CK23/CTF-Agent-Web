@@ -238,3 +238,10 @@ dataset/logs/
 agent/baseline/
 agent/logs/
 keys.cfg
+
+backend-ref/
+evaluation-ref/
+
+# Keep frontend utility source directory tracked (do not match Python lib/ rule)
+!frontend/src/lib/
+!frontend/src/lib/**

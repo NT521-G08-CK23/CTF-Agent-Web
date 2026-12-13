@@ -95,6 +95,7 @@ export const api = {
   createRun: (body: RunCreate) => request<Run>("/runs", { method: "POST", body: JSON.stringify(body) }),
   listRuns: (f: RunFilters = {}) => request<RunList>(`/runs${qs(f)}`),
   getRun: (id: number) => request<Run>(`/runs/${id}`),
+  getRunFlag: (id: number) => request<{ flag: string }>(`/runs/${id}/flag`),
   cancelRun: (id: number) => request<Run>(`/runs/${id}/cancel`, { method: "POST" }),
   /** Full redacted agent JSON log (conversation replay). 404 until the run wrote it. */
   getRunLog: (id: number) => request<Record<string, unknown>>(`/runs/${id}/log`),

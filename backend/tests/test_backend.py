@@ -255,6 +255,11 @@ def test_flag_never_leaves_the_backend(env):
                  client.get("/export/records.csv").text, client.get("/stats").text):
         assert EXPECTED not in text
     assert "[REDACTED_FLAG]" in stream
+    assert client.get(f"/runs/{run_id}/flag").json() == {"flag": EXPECTED}
+
+    wrong_id = start(client, "2099q-pwn-wrong")
+    wait(client, wrong_id)
+    assert client.get(f"/runs/{wrong_id}/flag").status_code == 404
 
 
 # ----------------------------------------------------------------- runtime

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
 import type { Run } from "../api/types";
 import { fmtClock, fmtCost, fmtDuration, fmtNum, outcomeOf, pretty } from "../lib/format";
 import { argsText, exitCode, resultText, type TraceItem, type TranscriptMessage } from "../lib/trace";
@@ -66,7 +67,38 @@ function ToolStep({ item }: { item: Extract<TraceItem, { type: "tool" }> }) {
 
 /** Final verdict card — strictly reflects Backend Trusted Verifier, never agent's `solved` claim. */
 function VerdictCard({ run }: { run: Run }) {
+  const [copied, setCopied] = useState(false);
+  const [revealed, setRevealed] = useState(false);
+  const [loadingFlag, setLoadingFlag] = useState(false);
+  const [matchedFlag, setMatchedFlag] = useState<string | null>(null);
   const outcome = outcomeOf(run);
+
+  useEffect(() => {
+    setRevealed(false);
+    setLoadingFlag(false);
+    setMatchedFlag(null);
+  }, [run.id, run.verification]);
+
+  async function toggleFlag() {
+    if (revealed) {
+      setRevealed(false);
+      return;
+    }
+    if (matchedFlag) {
+      setRevealed(true);
+      return;
+    }
+    setLoadingFlag(true);
+    try {
+      const res = await api.getRunFlag(run.id);
+      setMatchedFlag(res.flag);
+      setRevealed(true);
+    } catch {
+      /* keep [REDACTED_FLAG] when unavailable */
+    } finally {
+      setLoadingFlag(false);
+    }
+  }
   const rec = run.record;
   const tokens = rec?.token_usage?.total_tokens;
   const groupText =
@@ -102,10 +134,29 @@ function VerdictCard({ run }: { run: Run }) {
 
       {run.verification === "matched" && (
         <div className="verdict__flag">
-          <code>[REDACTED_FLAG]</code>
-          <span>
-            Raw flag redacted by backend · {run.submissions} submission{run.submissions === 1 ? "" : "s"}
-          </span>
+          <code>{revealed && matchedFlag ? matchedFlag : "[REDACTED_FLAG]"}</code>
+          <div className="verdict__flag-actions">
+            <span>
+              {revealed && matchedFlag ? "Exact match verified" : "Raw flag redacted by backend"} ·{" "}
+              {run.submissions} submission{run.submissions === 1 ? "" : "s"}
+            </span>
+            {revealed && matchedFlag && (
+              <button
+                type="button"
+                className="verdict__copy"
+                onClick={() => {
+                  navigator.clipboard?.writeText(matchedFlag);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 1500);
+                }}
+              >
+                {copied ? "Copied" : "Copy"}
+              </button>
+            )}
+            <button type="button" className="verdict__copy" disabled={loadingFlag} onClick={toggleFlag}>
+              {loadingFlag ? "Loading…" : revealed && matchedFlag ? "Hide" : "Show flag"}
+            </button>
+          </div>
         </div>
       )}
 

@@ -46,7 +46,7 @@ Dataset: dùng checkout NYU của TV4 (xem `docs/dataset-setup.md` branch evalua
   "host": "2016q-pwn-warmup", "port": 8000,   
   "model": "claude-opus-5-5",
   "max_rounds": 10, "max_cost": 10.0,
-  "verify_mode": "remote", "verify_url": "http://backend:8000/api/runs/abc123/verify"
+  "verify_mode": "remote", "verify_url": "http://127.0.0.1:8100/runs/abc123/verify?token=..."
 }
 ```
 
